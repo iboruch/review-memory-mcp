@@ -1,0 +1,36 @@
+{
+  "name": "review-memory-mcp",
+  "version": "0.1.0",
+  "description": "MCP server that gives coding agents a retrievable library of bug patterns for code review, with an eval suite.",
+  "license": "MIT",
+  "author": "Igor Boruch",
+  "type": "module",
+  "bin": {
+    "review-memory-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "data/lessons.json"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/index.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "eval": "tsx eval/run.ts",
+    "eval:gate": "tsx eval/run.ts --gate"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

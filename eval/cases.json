@@ -1,0 +1,40 @@
+{
+  "cases": [
+    {
+      "id": "payout-key-from-body",
+      "description": "Payout endpoint reads idempotencyKey from the request body",
+      "diff": "diff --git a/src/payments/payout.ts b/src/payments/payout.ts\n+++ b/src/payments/payout.ts\n+  const key = req.body.idempotencyKey;\n+  await wallet.credit(userId, amount, { key });",
+      "expected": ["idempotency-key-from-client"]
+    },
+    {
+      "id": "withdraw-balance-check",
+      "description": "Withdrawal checks balance then updates it in a second query",
+      "diff": "diff --git a/src/wallet/withdraw.service.ts b/src/wallet/withdraw.service.ts\n+++ b/src/wallet/withdraw.service.ts\n+  const { balance } = await db.wallet.findUnique({ where: { userId } });\n+  if (balance < amount) throw new Error('insufficient');\n+  await db.wallet.update({ where: { userId }, data: { balance: balance - amount } });",
+      "expected": ["check-then-write-race"]
+    },
+    {
+      "id": "test-asserts-own-mock",
+      "description": "New test only asserts the mocked function was called",
+      "diff": "diff --git a/src/orders/__tests__/create.test.ts b/src/orders/__tests__/create.test.ts\n+++ b/src/orders/__tests__/create.test.ts\n+  const spy = vi.fn().mockResolvedValue({ ok: true });\n+  await createOrder(spy);\n+  expect(spy).toHaveBeenCalled();",
+      "expected": ["test-pins-nothing"]
+    },
+    {
+      "id": "document-by-id-no-owner",
+      "description": "GET document by id for any logged-in user",
+      "diff": "diff --git a/src/api/documents/[id].ts b/src/api/documents/[id].ts\n+++ b/src/api/documents/[id].ts\n+  const session = await requireSession(req);\n+  const doc = await db.document.findUnique({ where: { id: req.params.id } });\n+  return res.json(doc);",
+      "expected": ["auth-present-not-enforced"]
+    },
+    {
+      "id": "merge-after-base-moved",
+      "description": "Approved PR merged a day later after other PRs landed on main",
+      "query": "PR was approved and CI green yesterday, three commits landed on main since, merging now without re-running CI",
+      "expected": ["stale-verification-after-base-moved"]
+    },
+    {
+      "id": "refund-mismatch-logged-info",
+      "description": "Refund amount mismatch logged at info level",
+      "diff": "diff --git a/src/payments/refund.ts b/src/payments/refund.ts\n+++ b/src/payments/refund.ts\n+  if (refund.amount !== order.paid) {\n+    logger.info({ orderId }, 'refund amount mismatch, skipping');\n+    return;\n+  }",
+      "expected": ["alert-indistinguishable-from-happy-path"]
+    }
+  ]
+}

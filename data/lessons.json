@@ -1,0 +1,82 @@
+{
+  "lessons": [
+    {
+      "id": "idempotency-key-from-client",
+      "title": "Idempotency keys taken from the client can be replayed or forged",
+      "category": "money-and-idempotency",
+      "pattern": "A handler that credits, charges or pays out uses an idempotency key supplied by the caller. A client can reuse a key to suppress a legitimate operation or rotate keys to repeat a credit. Keys for money operations must be derived server-side from stable business identifiers.",
+      "whereToLook": "Find every money-moving handler in the diff and check where the dedupe key comes from; if any part is request input, ask what an attacker gets by changing it, and look for a unique constraint backing the dedupe.",
+      "triggers": {
+        "keywords": ["idempotency", "idempotent", "payout", "credit", "dedupe", "webhook"],
+        "filePatterns": ["**/payments/**", "**/wallet/**", "**/webhooks/**"]
+      },
+      "severity": "high",
+      "alwaysCheck": true
+    },
+    {
+      "id": "check-then-write-race",
+      "title": "Check-then-write without a lock or constraint races under concurrency",
+      "category": "concurrency",
+      "pattern": "Code reads a balance, status or count, decides, then writes in a separate statement. Two concurrent requests both pass the check and both write, double-spending or double-creating. Application-level checks are not a concurrency control.",
+      "whereToLook": "For each read-decide-write sequence in the diff, find what makes it atomic: a transaction with row lock (SELECT ... FOR UPDATE), a conditional UPDATE with WHERE on the old value, or a unique constraint. If none exists, write the two-request interleaving that breaks it.",
+      "triggers": {
+        "keywords": ["balance", "transaction", "concurrent", "race", "for update", "status"],
+        "filePatterns": ["**/*repository*", "**/*service*"]
+      },
+      "severity": "high",
+      "alwaysCheck": true
+    },
+    {
+      "id": "test-pins-nothing",
+      "title": "A test that still passes when the code under test is broken pins nothing",
+      "category": "tests-that-pin-nothing",
+      "pattern": "A new test asserts on a mock it configured itself, on a value that is the same before and after the change, or only that 'something was called'. Breaking the code under test leaves it green, so it proves nothing about the change.",
+      "whereToLook": "Pick the one line the test claims to protect, mentally (or actually) break it, and check that the test fails. Look for assertions on mock return values and on call counts without arguments.",
+      "triggers": {
+        "keywords": ["test", "mock", "expect", "assert", "spy"],
+        "filePatterns": ["**/*.test.ts", "**/*.spec.ts", "**/__tests__/**"]
+      },
+      "severity": "medium",
+      "alwaysCheck": true
+    },
+    {
+      "id": "auth-present-not-enforced",
+      "title": "Authentication is present but ownership is not enforced",
+      "category": "auth-and-permissions",
+      "pattern": "An endpoint requires a logged-in user but then loads a resource by an id from the request without checking it belongs to that user. Any authenticated user can read or modify anyone's data by changing the id.",
+      "whereToLook": "For each route in the diff that takes a resource id, find the query and check it filters by the authenticated user or tenant, not only by id. Try the request mentally with another user's id.",
+      "triggers": {
+        "keywords": ["userid", "user_id", "owner", "tenant", "authorize", "session", "params id"],
+        "filePatterns": ["**/api/**", "**/routes/**", "**/controllers/**"]
+      },
+      "severity": "high",
+      "alwaysCheck": false
+    },
+    {
+      "id": "stale-verification-after-base-moved",
+      "title": "A passing review or CI run goes stale when the base branch moves",
+      "category": "stale-verification",
+      "pattern": "A PR was reviewed and its CI passed, then other changes landed on the base branch before merge. The earlier green says nothing about the merged result, especially if the new base changed code the PR depends on or added tests it now breaks.",
+      "whereToLook": "Compare the commit the green run was on with the current base: list commits on the base since then and the files they touched. If any overlap with the PR's code paths, re-run CI on the merged result before trusting the earlier verdict.",
+      "triggers": {
+        "keywords": ["rebase", "merge", "ci", "stale", "base branch", "re-review"],
+        "filePatterns": [".github/workflows/**"]
+      },
+      "severity": "medium",
+      "alwaysCheck": false
+    },
+    {
+      "id": "alert-indistinguishable-from-happy-path",
+      "title": "A case that needs a human is logged like the harmless common case",
+      "category": "alerts-and-observability",
+      "pattern": "Code detects a contradiction that someone must act on (money mismatch, rejected item credited) but logs it at info level with the same shape as the benign path, so no monitor can tell them apart and nobody is notified.",
+      "whereToLook": "For every refusal or contradiction branch in the diff, find the line that notifies a human: error level, an explicit alert field, a discriminator saying what happened, and a runbook link. Check a test asserts those fields, not just that something was logged.",
+      "triggers": {
+        "keywords": ["logger", "logged", "logging", "info level", "mismatch", "alert", "monitor", "runbook", "contradiction"],
+        "filePatterns": ["**/logging/**", "**/monitoring/**"]
+      },
+      "severity": "medium",
+      "alwaysCheck": false
+    }
+  ]
+}
