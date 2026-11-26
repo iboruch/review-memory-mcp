@@ -34,6 +34,8 @@ Each lesson is a general pattern, not an incident: what goes wrong, why, and the
 - **bm25**: BM25 over lesson text and keywords
 - **hybrid** (default): reciprocal-rank fusion of indexed and bm25
 
+![Recall@3 on the held-out set: flat notes file 51%, declared triggers 64%, BM25 73%, hybrid 80%](docs/eval-card.png)
+
 **Held-out set:** 40 cases (35 positive, 10 of them with two bugs; 5 harmless changes). It was written by a separate agent that saw only lesson titles and descriptions, never the trigger keywords, and was told not to reuse the lessons' wording. Retrieval wasn't tuned on it.
 
 | strategy | recall@3 | MRR | precision@3 | quiet on harmless changes |
