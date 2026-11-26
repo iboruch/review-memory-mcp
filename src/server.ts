@@ -1,7 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { CATEGORIES, LessonStore, type Lesson } from "./lessons.js";
-import { search, STRATEGIES } from "./search.js";
+import { DEFAULT_STRATEGY, search, STRATEGIES } from "./search.js";
+
+export const VERSION = "1.0.0";
 
 export interface ServerOptions {
   store: LessonStore;
@@ -18,19 +20,19 @@ function render(l: Lesson): string {
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 
 export function createServer({ store, allowWrites = false, auditPath }: ServerOptions): McpServer {
-  const server = new McpServer({ name: "review-memory-mcp", version: "0.1.0" });
+  const server = new McpServer({ name: "review-memory-mcp", version: VERSION });
 
   server.registerTool(
     "search_lessons",
     {
       title: "Search review lessons",
       description:
-        "Find known bug patterns relevant to a change. Pass a unified diff, a free-text description, or both. Returns the top patterns with where-to-look actions.",
+        "Call this before reviewing or finishing a code change. Pass the unified diff (git diff), a one-line description of the change, or both. Returns the known bug patterns that apply, each with a concrete where-to-look action to check in the diff. An empty result means no known pattern matched, not that the change is safe.",
       inputSchema: {
         query: z.string().max(4000).optional().describe("What the change does, in words"),
         diff: z.string().max(200_000).optional().describe("Unified diff of the change"),
         k: z.number().int().min(1).max(20).default(5),
-        strategy: z.enum(STRATEGIES).default("indexed"),
+        strategy: z.enum(STRATEGIES).default(DEFAULT_STRATEGY),
       },
     },
     async ({ query, diff, k, strategy }) => {
@@ -99,10 +101,12 @@ export function createServer({ store, allowWrites = false, auditPath }: ServerOp
     "lessons://index",
     { title: "Lesson index", description: "All lessons grouped by failure mode.", mimeType: "text/markdown" },
     async (uri) => {
-      const body = CATEGORIES.map((c) => {
+      const packs = `Packs: ${store.packs().map((p) => `${p.name} (${p.count}${p.writable ? ", writable" : ""})`).join(", ")}\n\n`;
+      const body = packs + CATEGORIES.map((c) => {
         const ls = store.all().filter((l) => l.category === c);
+        if (!ls.length) return "";
         return `## ${c} (${ls.length})\n${ls.map((l) => `- ${l.id}: ${l.title}`).join("\n")}`;
-      }).join("\n\n");
+      }).filter(Boolean).join("\n\n");
       return { contents: [{ uri: uri.href, mimeType: "text/markdown", text: body }] };
     },
   );

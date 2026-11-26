@@ -4,37 +4,383 @@
       "id": "payout-key-from-body",
       "description": "Payout endpoint reads idempotencyKey from the request body",
       "diff": "diff --git a/src/payments/payout.ts b/src/payments/payout.ts\n+++ b/src/payments/payout.ts\n+  const key = req.body.idempotencyKey;\n+  await wallet.credit(userId, amount, { key });",
-      "expected": ["idempotency-key-from-client"]
+      "expected": [
+        "idempotency-key-from-client"
+      ]
     },
     {
       "id": "withdraw-balance-check",
       "description": "Withdrawal checks balance then updates it in a second query",
       "diff": "diff --git a/src/wallet/withdraw.service.ts b/src/wallet/withdraw.service.ts\n+++ b/src/wallet/withdraw.service.ts\n+  const { balance } = await db.wallet.findUnique({ where: { userId } });\n+  if (balance < amount) throw new Error('insufficient');\n+  await db.wallet.update({ where: { userId }, data: { balance: balance - amount } });",
-      "expected": ["check-then-write-race"]
+      "expected": [
+        "check-then-write-race"
+      ]
     },
     {
       "id": "test-asserts-own-mock",
       "description": "New test only asserts the mocked function was called",
       "diff": "diff --git a/src/orders/__tests__/create.test.ts b/src/orders/__tests__/create.test.ts\n+++ b/src/orders/__tests__/create.test.ts\n+  const spy = vi.fn().mockResolvedValue({ ok: true });\n+  await createOrder(spy);\n+  expect(spy).toHaveBeenCalled();",
-      "expected": ["test-pins-nothing"]
+      "expected": [
+        "test-pins-nothing"
+      ]
     },
     {
       "id": "document-by-id-no-owner",
       "description": "GET document by id for any logged-in user",
       "diff": "diff --git a/src/api/documents/[id].ts b/src/api/documents/[id].ts\n+++ b/src/api/documents/[id].ts\n+  const session = await requireSession(req);\n+  const doc = await db.document.findUnique({ where: { id: req.params.id } });\n+  return res.json(doc);",
-      "expected": ["auth-present-not-enforced"]
+      "expected": [
+        "auth-present-not-enforced"
+      ]
     },
     {
       "id": "merge-after-base-moved",
       "description": "Approved PR merged a day later after other PRs landed on main",
       "query": "PR was approved and CI green yesterday, three commits landed on main since, merging now without re-running CI",
-      "expected": ["stale-verification-after-base-moved"]
+      "expected": [
+        "stale-verification-after-base-moved"
+      ]
     },
     {
       "id": "refund-mismatch-logged-info",
       "description": "Refund amount mismatch logged at info level",
       "diff": "diff --git a/src/payments/refund.ts b/src/payments/refund.ts\n+++ b/src/payments/refund.ts\n+  if (refund.amount !== order.paid) {\n+    logger.info({ orderId }, 'refund amount mismatch, skipping');\n+    return;\n+  }",
-      "expected": ["alert-indistinguishable-from-happy-path"]
+      "expected": [
+        "alert-indistinguishable-from-happy-path"
+      ]
+    },
+    {
+      "id": "price-parsefloat",
+      "description": "Cart total computed with parseFloat on price strings",
+      "diff": "diff --git a/src/cart/total.ts b/src/cart/total.ts\n+++ b/src/cart/total.ts\n+  const total = items.reduce((s, i) => s + parseFloat(i.price) * i.qty, 0);\n+  return total.toFixed(2);",
+      "expected": [
+        "float-for-money"
+      ]
+    },
+    {
+      "id": "charge-in-retry-loop",
+      "description": "Charge wrapped in retry with backoff",
+      "diff": "diff --git a/src/billing/charge.ts b/src/billing/charge.ts\n+++ b/src/billing/charge.ts\n+  for (let attempt = 0; attempt < 3; attempt++) {\n+    try { return await stripe.charges.create({ amount, customer }); }\n+    catch (e) { await sleep(2 ** attempt * 100); }\n+  }",
+      "expected": [
+        "retry-non-idempotent-call"
+      ]
+    },
+    {
+      "id": "instalments-rounded",
+      "description": "Plan split into 3 instalments each Math.round(total/3)",
+      "diff": "diff --git a/src/billing/plan.ts b/src/billing/plan.ts\n+++ b/src/billing/plan.ts\n+  const instalment = Math.round(totalCents / 3);\n+  return [instalment, instalment, instalment];",
+      "expected": [
+        "split-amounts-dont-sum"
+      ]
+    },
+    {
+      "id": "points-increment-no-ledger",
+      "description": "Award points by incrementing user.points directly",
+      "diff": "diff --git a/src/rewards/award.ts b/src/rewards/award.ts\n+++ b/src/rewards/award.ts\n+  await db.user.update({ where: { id: userId }, data: { points: { increment: 50 } } });",
+      "expected": [
+        "balance-without-ledger"
+      ]
+    },
+    {
+      "id": "cron-digest-overlap",
+      "description": "Hourly cron sends digest emails to all users",
+      "diff": "diff --git a/src/jobs/digest.ts b/src/jobs/digest.ts\n+++ b/src/jobs/digest.ts\n+cron.schedule('0 * * * *', async () => {\n+  const users = await db.user.findMany({ where: { digest: true } });\n+  for (const u of users) await mailer.send(u.email, buildDigest(u));\n+});",
+      "expected": [
+        "job-not-safe-to-run-twice"
+      ]
+    },
+    {
+      "id": "redis-cache-before-commit",
+      "description": "Role change deletes redis cache key before the update",
+      "diff": "diff --git a/src/users/role.service.ts b/src/users/role.service.ts\n+++ b/src/users/role.service.ts\n+  await redis.del(`perm:${userId}`);\n+  await db.user.update({ where: { id: userId }, data: { role } });",
+      "expected": [
+        "cache-stale-after-write"
+      ]
+    },
+    {
+      "id": "snapshots-regenerated",
+      "query": "Updated the button component and regenerated all __snapshots__ with -u so CI passes",
+      "expected": [
+        "snapshot-updated-to-pass"
+      ]
+    },
+    {
+      "id": "test-uses-date-now",
+      "description": "Expiry test uses Date.now",
+      "diff": "diff --git a/src/auth/expiry.test.ts b/src/auth/expiry.test.ts\n+++ b/src/auth/expiry.test.ts\n+  const token = issue({ exp: Date.now() + 1000 });\n+  await sleep(1100);\n+  expect(isExpired(token)).toBe(true);",
+      "expected": [
+        "test-depends-on-real-clock"
+      ]
+    },
+    {
+      "id": "it-only-left",
+      "description": "Leftover it.only in spec",
+      "diff": "diff --git a/src/orders/orders.spec.ts b/src/orders/orders.spec.ts\n+++ b/src/orders/orders.spec.ts\n+  it.only('creates an order', async () => {",
+      "expected": [
+        "focused-or-skipped-test-committed"
+      ]
+    },
+    {
+      "id": "admin-button-hidden",
+      "description": "Delete button hidden unless isAdmin; API unchanged",
+      "diff": "diff --git a/src/components/UserRow.tsx b/src/components/UserRow.tsx\n+++ b/src/components/UserRow.tsx\n+  {user.isAdmin && <Button onClick={() => api.deleteUser(row.id)}>Delete</Button>}",
+      "expected": [
+        "authorization-only-in-ui"
+      ]
+    },
+    {
+      "id": "can-access-default-true",
+      "description": "canAccess returns true when no rule matched",
+      "diff": "diff --git a/src/permissions/canAccess.ts b/src/permissions/canAccess.ts\n+++ b/src/permissions/canAccess.ts\n+  for (const rule of rules) if (rule.matches(user, resource)) return rule.allow;\n+  return true;",
+      "expected": [
+        "permission-check-fails-open"
+      ]
+    },
+    {
+      "id": "jwt-decode-claims",
+      "description": "Middleware reads role from jwt.decode",
+      "diff": "diff --git a/src/middleware/auth.ts b/src/middleware/auth.ts\n+++ b/src/middleware/auth.ts\n+  const claims = jwt.decode(req.headers.authorization.replace('Bearer ', ''));\n+  req.user = { id: claims.sub, role: claims.role };",
+      "expected": [
+        "token-decoded-not-verified"
+      ]
+    },
+    {
+      "id": "index-not-concurrent",
+      "description": "Migration creates index on events table",
+      "diff": "diff --git a/migrations/20261126_events_idx.sql b/migrations/20261126_events_idx.sql\n+++ b/migrations/20261126_events_idx.sql\n+CREATE INDEX events_user_id_idx ON events (user_id);",
+      "expected": [
+        "migration-locks-hot-table"
+      ]
+    },
+    {
+      "id": "drop-column-same-pr",
+      "description": "Drop legacy column in same PR that stops reading it",
+      "diff": "diff --git a/prisma/migrations/2026_drop/migration.sql b/prisma/migrations/2026_drop/migration.sql\n+++ b/prisma/migrations/2026_drop/migration.sql\n+ALTER TABLE \"User\" DROP COLUMN \"legacyName\";",
+      "expected": [
+        "destructive-migration-same-deploy",
+        "migration-locks-hot-table"
+      ]
+    },
+    {
+      "id": "backfill-one-update",
+      "description": "Backfill script updates all orders at once",
+      "diff": "diff --git a/scripts/backfill-currency.ts b/scripts/backfill-currency.ts\n+++ b/scripts/backfill-currency.ts\n+await db.$executeRaw`UPDATE orders SET currency = 'EUR' WHERE currency IS NULL`;",
+      "expected": [
+        "unbatched-backfill"
+      ]
+    },
+    {
+      "id": "not-null-no-default",
+      "description": "Add NOT NULL column without default",
+      "diff": "diff --git a/migrations/003_add_tenant.sql b/migrations/003_add_tenant.sql\n+++ b/migrations/003_add_tenant.sql\n+ALTER TABLE projects ADD COLUMN tenant_id uuid NOT NULL;",
+      "expected": [
+        "required-column-without-backfill",
+        "migration-locks-hot-table"
+      ]
+    },
+    {
+      "id": "tested-with-flag-on",
+      "query": "Verified the new checkout on staging with the feature flag enabled and the payment provider mocked",
+      "expected": [
+        "verified-against-wrong-environment"
+      ]
+    },
+    {
+      "id": "fix-with-new-test",
+      "query": "Fixes the duplicate notification bug, added a regression test",
+      "expected": [
+        "fix-without-failing-test-first"
+      ]
+    },
+    {
+      "id": "metric-user-label",
+      "description": "Counter labelled with userId and path",
+      "diff": "diff --git a/src/metrics/http.ts b/src/metrics/http.ts\n+++ b/src/metrics/http.ts\n+  requests.inc({ userId: req.user.id, path: req.originalUrl });",
+      "expected": [
+        "high-cardinality-metric-labels"
+      ]
+    },
+    {
+      "id": "worker-catch-exit-zero",
+      "description": "Payout worker logs error and exits 0",
+      "diff": "diff --git a/src/workers/payouts.ts b/src/workers/payouts.ts\n+++ b/src/workers/payouts.ts\n+  } catch (err) {\n+    console.warn('payout run failed', err);\n+    process.exit(0);\n+  }",
+      "expected": [
+        "silent-job-failure",
+        "swallowed-error"
+      ]
+    },
+    {
+      "id": "stripe-webhook-no-sig",
+      "description": "Stripe webhook marks order paid from JSON body",
+      "diff": "diff --git a/src/webhooks/stripe.ts b/src/webhooks/stripe.ts\n+++ b/src/webhooks/stripe.ts\n+router.post('/stripe', express.json(), async (req, res) => {\n+  if (req.body.type === 'checkout.session.completed') await markPaid(req.body.data.object.id);\n+  res.sendStatus(200);\n+});",
+      "expected": [
+        "webhook-signature-not-verified"
+      ]
+    },
+    {
+      "id": "raw-sql-sort",
+      "description": "Sort column interpolated into raw query",
+      "diff": "diff --git a/src/db/products.ts b/src/db/products.ts\n+++ b/src/db/products.ts\n+  return prisma.$queryRawUnsafe(`SELECT * FROM products ORDER BY ${req.query.sort}`);",
+      "expected": [
+        "sql-built-by-string-concat"
+      ]
+    },
+    {
+      "id": "link-preview-fetch",
+      "description": "Link preview fetches URL from message",
+      "diff": "diff --git a/src/chat/preview.ts b/src/chat/preview.ts\n+++ b/src/chat/preview.ts\n+  const html = await (await fetch(url)).text();\n+  return extractOgTags(html);",
+      "expected": [
+        "server-fetches-user-url",
+        "external-call-without-timeout"
+      ]
+    },
+    {
+      "id": "download-by-filename",
+      "description": "Download endpoint joins filename query into path",
+      "diff": "diff --git a/src/files/download.ts b/src/files/download.ts\n+++ b/src/files/download.ts\n+  const file = path.join(UPLOAD_DIR, req.query.name as string);\n+  res.sendFile(file);",
+      "expected": [
+        "user-controlled-file-path"
+      ]
+    },
+    {
+      "id": "profile-update-body",
+      "description": "Profile update passes req.body to prisma",
+      "diff": "diff --git a/src/routes/profile.ts b/src/routes/profile.ts\n+++ b/src/routes/profile.ts\n+  await prisma.user.update({ where: { id: req.user.id }, data: req.body });",
+      "expected": [
+        "mass-assignment-from-body"
+      ]
+    },
+    {
+      "id": "bio-inner-html",
+      "description": "Render user bio as HTML",
+      "diff": "diff --git a/src/components/Profile.tsx b/src/components/Profile.tsx\n+++ b/src/components/Profile.tsx\n+  <div dangerouslySetInnerHTML={{ __html: user.bio }} />",
+      "expected": [
+        "unescaped-html-render"
+      ]
+    },
+    {
+      "id": "catch-return-empty",
+      "description": "Recommendations return [] on any error",
+      "diff": "diff --git a/src/recs/get.ts b/src/recs/get.ts\n+++ b/src/recs/get.ts\n+  try { return await recsClient.get(userId); } catch { return []; }",
+      "expected": [
+        "swallowed-error"
+      ]
+    },
+    {
+      "id": "foreach-async-send",
+      "description": "forEach with async callback sends emails",
+      "diff": "diff --git a/src/notify/send.ts b/src/notify/send.ts\n+++ b/src/notify/send.ts\n+  recipients.forEach(async (r) => { await mailer.send(r, msg); });\n+  res.json({ ok: true });",
+      "expected": [
+        "floating-promise"
+      ]
+    },
+    {
+      "id": "email-in-transaction",
+      "description": "Send welcome email inside prisma transaction",
+      "diff": "diff --git a/src/users/signup.service.ts b/src/users/signup.service.ts\n+++ b/src/users/signup.service.ts\n+  await prisma.$transaction(async (tx) => {\n+    const user = await tx.user.create({ data });\n+    await mailer.send(user.email, 'welcome');\n+    await tx.account.create({ data: { userId: user.id } });\n+  });",
+      "expected": [
+        "external-call-inside-db-transaction"
+      ]
+    },
+    {
+      "id": "daily-limit-server-midnight",
+      "description": "Daily claim limit resets at server midnight",
+      "diff": "diff --git a/src/rewards/daily.ts b/src/rewards/daily.ts\n+++ b/src/rewards/daily.ts\n+  const start = new Date(); start.setHours(0, 0, 0, 0);\n+  const claims = await db.claim.count({ where: { userId, createdAt: { gte: start } } });",
+      "expected": [
+        "local-time-day-boundaries"
+      ]
+    },
+    {
+      "id": "birthday-new-date",
+      "description": "Birthday parsed with new Date",
+      "diff": "diff --git a/src/profile/birthday.ts b/src/profile/birthday.ts\n+++ b/src/profile/birthday.ts\n+  user.birthDate = new Date('1990-05-01');",
+      "expected": [
+        "date-only-as-timestamp"
+      ]
+    },
+    {
+      "id": "orders-loop-query",
+      "description": "Load customer per order in loop",
+      "diff": "diff --git a/src/orders/list.service.ts b/src/orders/list.service.ts\n+++ b/src/orders/list.service.ts\n+  for (const o of orders) {\n+    o.customer = await prisma.customer.findUnique({ where: { id: o.customerId } });\n+  }",
+      "expected": [
+        "n-plus-one-query"
+      ]
+    },
+    {
+      "id": "admin-export-all",
+      "description": "Admin export returns all users",
+      "diff": "diff --git a/src/api/admin/export.ts b/src/api/admin/export.ts\n+++ b/src/api/admin/export.ts\n+  const users = await prisma.user.findMany();\n+  res.json(users);",
+      "expected": [
+        "unbounded-list-query"
+      ]
+    },
+    {
+      "id": "sort-by-unindexed",
+      "query": "New search page filters events by tenant and orders by createdAt; no schema change",
+      "expected": [
+        "new-query-without-index"
+      ]
+    },
+    {
+      "id": "stripe-key-hardcoded",
+      "description": "Stripe secret key in config",
+      "diff": "diff --git a/src/config/stripe.ts b/src/config/stripe.ts\n+++ b/src/config/stripe.ts\n+export const stripe = new Stripe('sk_live_51Hx9aQ2eZvKYlo2C8Jd');",
+      "expected": [
+        "secret-in-code"
+      ]
+    },
+    {
+      "id": "jwt-secret-fallback",
+      "description": "JWT secret falls back to dev value",
+      "diff": "diff --git a/src/config/env.ts b/src/config/env.ts\n+++ b/src/config/env.ts\n+export const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-changeme';",
+      "expected": [
+        "insecure-config-fallback"
+      ]
+    },
+    {
+      "id": "log-request-headers",
+      "description": "Logs full request headers on error",
+      "diff": "diff --git a/src/middleware/errors.ts b/src/middleware/errors.ts\n+++ b/src/middleware/errors.ts\n+  logger.error({ headers: req.headers, body: req.body }, 'request failed');",
+      "expected": [
+        "sensitive-data-in-logs"
+      ]
+    },
+    {
+      "id": "rename-response-field",
+      "description": "Rename userName to displayName in API response",
+      "diff": "diff --git a/src/api/dto/user.dto.ts b/src/api/dto/user.dto.ts\n+++ b/src/api/dto/user.dto.ts\n-  userName: string;\n+  displayName: string;",
+      "expected": [
+        "breaking-change-for-old-clients"
+      ]
+    },
+    {
+      "id": "new-order-status",
+      "description": "Add PARTIALLY_REFUNDED to OrderStatus enum",
+      "diff": "diff --git a/src/types/order.ts b/src/types/order.ts\n+++ b/src/types/order.ts\n export enum OrderStatus {\n+  PARTIALLY_REFUNDED = 'PARTIALLY_REFUNDED',",
+      "expected": [
+        "new-enum-value-unhandled"
+      ]
+    },
+    {
+      "id": "neg-readme",
+      "query": "Fix typo in README installation section",
+      "expected": []
+    },
+    {
+      "id": "neg-css",
+      "description": "Change primary button colour",
+      "diff": "diff --git a/src/styles/button.css b/src/styles/button.css\n+++ b/src/styles/button.css\n-  background: #2563eb;\n+  background: #1d4ed8;",
+      "expected": []
+    },
+    {
+      "id": "neg-copy",
+      "query": "Update the onboarding copy on the welcome screen",
+      "expected": []
+    },
+    {
+      "id": "neg-eslint",
+      "description": "Bump eslint dev dependency",
+      "diff": "diff --git a/package.json b/package.json\n+++ b/package.json\n-    \"eslint\": \"^9.10.0\",\n+    \"eslint\": \"^9.12.0\",",
+      "expected": []
     }
   ]
 }

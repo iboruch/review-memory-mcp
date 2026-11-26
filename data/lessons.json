@@ -1,4 +1,6 @@
 {
+  "name": "core",
+  "version": "1",
   "lessons": [
     {
       "id": "idempotency-key-from-client",
@@ -7,8 +9,19 @@
       "pattern": "A handler that credits, charges or pays out uses an idempotency key supplied by the caller. A client can reuse a key to suppress a legitimate operation or rotate keys to repeat a credit. Keys for money operations must be derived server-side from stable business identifiers.",
       "whereToLook": "Find every money-moving handler in the diff and check where the dedupe key comes from; if any part is request input, ask what an attacker gets by changing it, and look for a unique constraint backing the dedupe.",
       "triggers": {
-        "keywords": ["idempotency", "idempotent", "payout", "credit", "dedupe", "webhook"],
-        "filePatterns": ["**/payments/**", "**/wallet/**", "**/webhooks/**"]
+        "keywords": [
+          "idempotency",
+          "idempotent",
+          "payout",
+          "credit",
+          "dedupe",
+          "webhook"
+        ],
+        "filePatterns": [
+          "**/payments/**",
+          "**/wallet/**",
+          "**/webhooks/**"
+        ]
       },
       "severity": "high",
       "alwaysCheck": true
@@ -20,8 +33,19 @@
       "pattern": "Code reads a balance, status or count, decides, then writes in a separate statement. Two concurrent requests both pass the check and both write, double-spending or double-creating. Application-level checks are not a concurrency control.",
       "whereToLook": "For each read-decide-write sequence in the diff, find what makes it atomic: a transaction with row lock (SELECT ... FOR UPDATE), a conditional UPDATE with WHERE on the old value, or a unique constraint. If none exists, write the two-request interleaving that breaks it.",
       "triggers": {
-        "keywords": ["balance", "transaction", "concurrent", "race", "for update", "status"],
-        "filePatterns": ["**/*repository*", "**/*service*"]
+        "keywords": [
+          "balance",
+          "concurrent",
+          "race",
+          "for update",
+          "findunique",
+          "read then write",
+          "double spend"
+        ],
+        "filePatterns": [
+          "**/*repository*",
+          "**/*service*"
+        ]
       },
       "severity": "high",
       "alwaysCheck": true
@@ -33,8 +57,18 @@
       "pattern": "A new test asserts on a mock it configured itself, on a value that is the same before and after the change, or only that 'something was called'. Breaking the code under test leaves it green, so it proves nothing about the change.",
       "whereToLook": "Pick the one line the test claims to protect, mentally (or actually) break it, and check that the test fails. Look for assertions on mock return values and on call counts without arguments.",
       "triggers": {
-        "keywords": ["test", "mock", "expect", "assert", "spy"],
-        "filePatterns": ["**/*.test.ts", "**/*.spec.ts", "**/__tests__/**"]
+        "keywords": [
+          "test",
+          "mock",
+          "expect",
+          "assert",
+          "spy"
+        ],
+        "filePatterns": [
+          "**/*.test.ts",
+          "**/*.spec.ts",
+          "**/__tests__/**"
+        ]
       },
       "severity": "medium",
       "alwaysCheck": true
@@ -46,8 +80,20 @@
       "pattern": "An endpoint requires a logged-in user but then loads a resource by an id from the request without checking it belongs to that user. Any authenticated user can read or modify anyone's data by changing the id.",
       "whereToLook": "For each route in the diff that takes a resource id, find the query and check it filters by the authenticated user or tenant, not only by id. Try the request mentally with another user's id.",
       "triggers": {
-        "keywords": ["userid", "user_id", "owner", "tenant", "authorize", "session", "params id"],
-        "filePatterns": ["**/api/**", "**/routes/**", "**/controllers/**"]
+        "keywords": [
+          "userid",
+          "user_id",
+          "owner",
+          "tenant",
+          "authorize",
+          "session",
+          "params id"
+        ],
+        "filePatterns": [
+          "**/api/**",
+          "**/routes/**",
+          "**/controllers/**"
+        ]
       },
       "severity": "high",
       "alwaysCheck": false
@@ -59,8 +105,17 @@
       "pattern": "A PR was reviewed and its CI passed, then other changes landed on the base branch before merge. The earlier green says nothing about the merged result, especially if the new base changed code the PR depends on or added tests it now breaks.",
       "whereToLook": "Compare the commit the green run was on with the current base: list commits on the base since then and the files they touched. If any overlap with the PR's code paths, re-run CI on the merged result before trusting the earlier verdict.",
       "triggers": {
-        "keywords": ["rebase", "merge", "ci", "stale", "base branch", "re-review"],
-        "filePatterns": [".github/workflows/**"]
+        "keywords": [
+          "rebase",
+          "merge",
+          "ci",
+          "stale",
+          "base branch",
+          "re-review"
+        ],
+        "filePatterns": [
+          ".github/workflows/**"
+        ]
       },
       "severity": "medium",
       "alwaysCheck": false
@@ -72,11 +127,977 @@
       "pattern": "Code detects a contradiction that someone must act on (money mismatch, rejected item credited) but logs it at info level with the same shape as the benign path, so no monitor can tell them apart and nobody is notified.",
       "whereToLook": "For every refusal or contradiction branch in the diff, find the line that notifies a human: error level, an explicit alert field, a discriminator saying what happened, and a runbook link. Check a test asserts those fields, not just that something was logged.",
       "triggers": {
-        "keywords": ["logger", "logged", "logging", "info level", "mismatch", "alert", "monitor", "runbook", "contradiction"],
-        "filePatterns": ["**/logging/**", "**/monitoring/**"]
+        "keywords": [
+          "logger",
+          "logged",
+          "logging",
+          "info level",
+          "mismatch",
+          "alert",
+          "monitor",
+          "runbook",
+          "contradiction"
+        ],
+        "filePatterns": [
+          "**/logging/**",
+          "**/monitoring/**"
+        ]
       },
       "severity": "medium",
       "alwaysCheck": false
+    },
+    {
+      "id": "float-for-money",
+      "title": "Money stored or computed as floating point drifts by fractions of a cent",
+      "category": "money-and-idempotency",
+      "pattern": "Amounts are held in JavaScript numbers, floats or doubles and then added, multiplied by rates or compared for equality. Binary floating point cannot represent most decimal fractions, so totals drift, equality checks fail and rounding happens in different places on different code paths.",
+      "whereToLook": "Trace every new amount from input to storage: it should be an integer of minor units (cents) or a decimal type end to end. Flag parseFloat, Number(), toFixed used for logic, float/double columns, and === comparisons between computed amounts.",
+      "triggers": {
+        "keywords": [
+          "amount",
+          "price",
+          "parsefloat",
+          "tofixed",
+          "float",
+          "double",
+          "cents",
+          "currency",
+          "decimal"
+        ],
+        "filePatterns": [
+          "**/payments/**",
+          "**/billing/**",
+          "**/pricing/**",
+          "**/invoice*"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "retry-non-idempotent-call",
+      "title": "Retrying a non-idempotent call after a timeout repeats the side effect",
+      "category": "money-and-idempotency",
+      "pattern": "A charge, transfer, email or order creation is wrapped in a retry loop or a queue with automatic redelivery. A timeout does not mean the first attempt failed, so the retry can charge twice or send twice unless the receiver deduplicates on a key that is stable across attempts.",
+      "whereToLook": "For each retry, backoff or redelivery wrapper in the diff, list the side effects inside it. Each must either be naturally idempotent or pass the same idempotency key on every attempt; check the key is generated once outside the loop, not per attempt.",
+      "triggers": {
+        "keywords": [
+          "retry",
+          "retries",
+          "backoff",
+          "attempt",
+          "redeliver",
+          "timeout",
+          "charge",
+          "transfer"
+        ],
+        "filePatterns": [
+          "**/payments/**",
+          "**/jobs/**",
+          "**/workers/**",
+          "**/queue*/**"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "split-amounts-dont-sum",
+      "title": "Split or prorated amounts that are rounded separately no longer add up to the total",
+      "category": "money-and-idempotency",
+      "pattern": "A total is divided into instalments, shares, partial refunds or prorated periods, and each part is rounded on its own. The parts then sum to one cent more or less than the total, and the difference is silently created or lost.",
+      "whereToLook": "Find each place an amount is divided or multiplied by a ratio. Check the remainder is assigned explicitly (largest-remainder or last-part-takes-the-rest) and that a test asserts the parts sum exactly to the total for awkward values like 100 split three ways.",
+      "triggers": {
+        "keywords": [
+          "split",
+          "prorate",
+          "instalment",
+          "installment",
+          "share",
+          "partial refund",
+          "round",
+          "math.round",
+          "divide"
+        ],
+        "filePatterns": [
+          "**/billing/**",
+          "**/payments/**"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "balance-without-ledger",
+      "title": "A balance updated in place without a ledger entry cannot be audited or reconciled",
+      "category": "money-and-idempotency",
+      "pattern": "Code changes a stored balance directly (balance = balance + x) with no matching immutable entry recording who, why and how much. When the number is wrong there is no history to reconstruct it from, and corrections overwrite evidence.",
+      "whereToLook": "For every write to a balance, points or credit field, look for an append-only ledger or transaction row written in the same database transaction, with a reason and a reference. Check the balance can be recomputed from the ledger.",
+      "triggers": {
+        "keywords": [
+          "balance",
+          "points",
+          "credits",
+          "wallet",
+          "ledger",
+          "increment",
+          "decrement"
+        ],
+        "filePatterns": [
+          "**/wallet/**",
+          "**/ledger/**",
+          "**/payments/**"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "job-not-safe-to-run-twice",
+      "title": "A scheduled job or queue consumer breaks when it runs twice or in parallel",
+      "category": "concurrency",
+      "pattern": "Cron jobs overlap when a run takes longer than the interval, queues deliver at least once, and deployments briefly run two copies of a worker. A job that assumes it is the only instance processes the same items twice, sends duplicate notifications or corrupts counters.",
+      "whereToLook": "For each new job or consumer, ask what happens if two copies start at the same moment and if the same message arrives twice. Look for a lock (advisory lock, lease row, unique claim), per-item processed markers, or an explicitly idempotent write.",
+      "triggers": {
+        "keywords": [
+          "cron",
+          "schedule",
+          "job",
+          "worker",
+          "consumer",
+          "queue",
+          "batch",
+          "at least once"
+        ],
+        "filePatterns": [
+          "**/jobs/**",
+          "**/workers/**",
+          "**/cron/**",
+          "**/consumers/**"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "cache-stale-after-write",
+      "title": "A cache is left stale after a write, or repopulated with stale data by a concurrent read",
+      "category": "concurrency",
+      "pattern": "Code updates the database and then deletes or updates a cache entry, or reads through a cache that a parallel request fills from an old read. Readers keep seeing the old value until a TTL expires, which matters for permissions, prices and balances.",
+      "whereToLook": "For each write in the diff, find every cache key that holds derived data and check it is invalidated after the commit, not before. Check what a read that started before the write and finished after it would put back into the cache.",
+      "triggers": {
+        "keywords": [
+          "cache",
+          "redis",
+          "ttl",
+          "invalidate",
+          "memoize",
+          "stale"
+        ],
+        "filePatterns": [
+          "**/cache/**",
+          "**/*cache*"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "snapshot-updated-to-pass",
+      "title": "A snapshot or golden file regenerated to make CI pass hides the regression it caught",
+      "category": "tests-that-pin-nothing",
+      "pattern": "A change breaks a snapshot test and the snapshot is regenerated in the same PR without anyone reading the diff of the snapshot itself. The test then asserts the new, possibly wrong, output, and the one signal that caught the change is lost.",
+      "whereToLook": "Open every changed snapshot or golden file in the PR and check each changed line is explained by the intended change. Large snapshot churn on a small code change is the red flag.",
+      "triggers": {
+        "keywords": [
+          "snapshot",
+          "tomatchsnapshot",
+          "golden",
+          "fixture",
+          "update snapshots"
+        ],
+        "filePatterns": [
+          "**/__snapshots__/**",
+          "**/*.snap",
+          "**/fixtures/**",
+          "**/golden/**"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "test-depends-on-real-clock",
+      "title": "A test that depends on the real clock, random values or run order is flaky by design",
+      "category": "tests-that-pin-nothing",
+      "pattern": "A test uses the current time, a random id, a sleep, or state left by another test. It passes on most runs and fails near midnight, at month end, on slow CI or when tests are reordered, so failures get retried away and real breaks are ignored too.",
+      "whereToLook": "Search new tests for Date.now, new Date() without arguments, Math.random, setTimeout or sleep, and shared module-level state. Each should be replaced by a fake clock, a seeded value or per-test setup.",
+      "triggers": {
+        "keywords": [
+          "date.now",
+          "new date",
+          "math.random",
+          "settimeout",
+          "sleep",
+          "flaky",
+          "usefaketimers"
+        ],
+        "filePatterns": [
+          "**/*.test.ts",
+          "**/*.spec.ts",
+          "**/*.test.js",
+          "**/__tests__/**"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "focused-or-skipped-test-committed",
+      "title": "A focused or skipped test committed by accident silently disables the suite",
+      "category": "tests-that-pin-nothing",
+      "pattern": "A test marked .only, fit or fdescribe makes the runner skip everything else in the file or project, and a test marked .skip or xit stops running without anyone noticing. CI stays green while most of the suite does not run.",
+      "whereToLook": "Search the diff for .only(, .skip(, xit(, xdescribe(, fit( and test.todo. Each skip needs a linked reason; any .only must be removed. Check the test count in CI did not drop.",
+      "triggers": {
+        "keywords": [
+          ".only(",
+          ".skip(",
+          "xit(",
+          "xdescribe(",
+          "fdescribe(",
+          "fit(",
+          "test.todo"
+        ],
+        "filePatterns": [
+          "**/*.test.ts",
+          "**/*.spec.ts",
+          "**/*.test.js",
+          "**/__tests__/**"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "authorization-only-in-ui",
+      "title": "Authorization enforced only in the UI is not enforced",
+      "category": "auth-and-permissions",
+      "pattern": "A feature is restricted by hiding a button, a route or a menu item for users without the right role, but the API endpoint behind it does not check the role. Anyone can call the endpoint directly with a valid session.",
+      "whereToLook": "For each permission-dependent UI change, find the API handler it calls and check the same rule is enforced server-side. Grep for role or permission checks that exist only in components.",
+      "triggers": {
+        "keywords": [
+          "isadmin",
+          "role ===",
+          "role==",
+          "canedit",
+          "hidden",
+          "disabled={",
+          "admin",
+          "v-if"
+        ],
+        "filePatterns": [
+          "**/components/**",
+          "**/pages/**",
+          "**/app/**",
+          "**/screens/**"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "permission-check-fails-open",
+      "title": "A permission check that fails open grants access when data is missing or an error occurs",
+      "category": "auth-and-permissions",
+      "pattern": "An access check returns true by default, treats an unknown role as allowed, or catches an error from the permission service and continues. Missing data, a typo in a role name or an outage then grants access instead of denying it.",
+      "whereToLook": "Read each new authorization function from the bottom: what does it return when nothing matched, when the user has no role, and when the lookup throws? Every one of those paths must deny.",
+      "triggers": {
+        "keywords": [
+          "permission",
+          "authorize",
+          "canaccess",
+          "allowed",
+          "role",
+          "policy",
+          "acl",
+          "return true"
+        ],
+        "filePatterns": [
+          "**/auth/**",
+          "**/permissions/**",
+          "**/policies/**",
+          "**/middleware/**"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "token-decoded-not-verified",
+      "title": "A token is decoded and trusted without verifying its signature, issuer and expiry",
+      "category": "auth-and-permissions",
+      "pattern": "Code reads claims from a JWT or signed cookie with a decode function, or verifies it without pinning the algorithm, audience and expiry. A forged or expired token is accepted and its claims (user id, role) are trusted.",
+      "whereToLook": "Find every place a token is parsed. It must use a verify call with an explicit algorithm list, the expected issuer and audience, and expiry checking on. Flag jwt.decode or base64 parsing of token parts used for decisions.",
+      "triggers": {
+        "keywords": [
+          "jwt",
+          "decode",
+          "verify",
+          "bearer",
+          "token",
+          "claims",
+          "signature"
+        ],
+        "filePatterns": [
+          "**/auth/**",
+          "**/middleware/**"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "migration-locks-hot-table",
+      "title": "A schema migration takes a long lock on a large, busy table",
+      "category": "migrations-and-data",
+      "pattern": "Adding an index without CONCURRENTLY, adding a column with a volatile default, changing a column type or adding a foreign key validates or rewrites the whole table under a lock. On a large table in production, requests queue behind it and the app goes down during the deploy.",
+      "whereToLook": "For each statement in a new migration, check which lock it takes and whether it rewrites or scans the table. Index creation should be concurrent; constraints should be added NOT VALID and validated separately; type changes need an expand-and-contract plan.",
+      "triggers": {
+        "keywords": [
+          "create index",
+          "add column",
+          "alter table",
+          "alter column",
+          "foreign key",
+          "concurrently",
+          "migration"
+        ],
+        "filePatterns": [
+          "**/migrations/**",
+          "**/migrate/**",
+          "**/*.sql",
+          "**/schema.prisma"
+        ]
+      },
+      "severity": "high",
+      "alwaysCheck": true
+    },
+    {
+      "id": "destructive-migration-same-deploy",
+      "title": "Dropping or renaming a column in the same deploy as the code change breaks running instances",
+      "category": "migrations-and-data",
+      "pattern": "During a rolling deploy, old and new versions of the app run at the same time against the same database. A migration that drops, renames or tightens a column the old version still reads makes the old instances fail until they are replaced, and makes rollback impossible.",
+      "whereToLook": "For each removed or renamed column or table, check the currently deployed code no longer reads or writes it. Renames should be add-new, dual-write, backfill, switch reads, then drop in a later deploy.",
+      "triggers": {
+        "keywords": [
+          "drop column",
+          "rename column",
+          "drop table",
+          "rename",
+          "remove field"
+        ],
+        "filePatterns": [
+          "**/migrations/**",
+          "**/*.sql",
+          "**/schema.prisma"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "unbatched-backfill",
+      "title": "A data backfill that updates every row in one statement or transaction",
+      "category": "migrations-and-data",
+      "pattern": "A migration or script updates millions of rows in a single UPDATE or transaction. It holds locks for minutes, bloats the write-ahead log, can time out halfway and cannot be resumed, and it competes with live traffic the whole time.",
+      "whereToLook": "For each backfill, check it processes rows in bounded batches keyed by primary key, commits per batch, can be re-run safely from where it stopped, and is separate from the schema migration.",
+      "triggers": {
+        "keywords": [
+          "backfill",
+          "update all",
+          "for each row",
+          "batch",
+          "data migration"
+        ],
+        "filePatterns": [
+          "**/migrations/**",
+          "**/scripts/**",
+          "**/backfill*"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "required-column-without-backfill",
+      "title": "A new required column or constraint fails on existing rows or old writers",
+      "category": "migrations-and-data",
+      "pattern": "A column is added as NOT NULL, or a unique or check constraint is added, without handling rows that already exist or code paths that still write without the field. The migration fails in production even though it passed on an empty dev database.",
+      "whereToLook": "For each new NOT NULL, unique or check constraint, ask what existing production data looks like. Check there is a default or a backfill first, and that every writer sets the field before the constraint is enforced.",
+      "triggers": {
+        "keywords": [
+          "not null",
+          "@unique",
+          "unique constraint",
+          "constraint",
+          "add column",
+          "required field"
+        ],
+        "filePatterns": [
+          "**/migrations/**",
+          "**/*.sql",
+          "**/schema.prisma"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "verified-against-wrong-environment",
+      "title": "A change verified against a mock, a flag or a config that differs from production",
+      "category": "stale-verification",
+      "pattern": "The author tested with a feature flag on, a local mock of a third-party API, seed data or a dev config, and production differs in exactly the way that matters. The verification is real but describes a different system.",
+      "whereToLook": "Read the PR's test notes and list each assumption about the environment: flags, env vars, third-party responses, data shape. For each, check what production actually has, and whether the real API's error and edge responses were exercised.",
+      "triggers": {
+        "keywords": [
+          "staging",
+          "feature flag",
+          "works locally",
+          "sandbox",
+          "localhost",
+          "test mode"
+        ],
+        "filePatterns": [
+          "**/*.env*",
+          "**/config/**"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "fix-without-failing-test-first",
+      "title": "A bug fix with a test that never failed before the fix",
+      "category": "stale-verification",
+      "pattern": "A PR says it fixes a bug and adds a test, but nobody ran the test against the old code. The test may not reproduce the bug at all, so the fix is unverified and the bug can return without the test noticing.",
+      "whereToLook": "Check out the base commit, apply only the new test, and confirm it fails for the reason described in the bug. If that was not done, treat the fix as unproven.",
+      "triggers": {
+        "keywords": [
+          "regression test",
+          "regression",
+          "reproduce",
+          "repro",
+          "bug fix",
+          "fixes the bug",
+          "fixes a bug"
+        ],
+        "filePatterns": []
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "high-cardinality-metric-labels",
+      "title": "Metrics labelled with ids or free text explode cardinality and cost",
+      "category": "alerts-and-observability",
+      "pattern": "A metric or tag uses a user id, request id, URL with ids in it, email or error message as a label. Each distinct value creates a new time series, so the metrics backend slows down, costs spike, and dashboards time out.",
+      "whereToLook": "For every new metric, counter, histogram or tag, list its labels and check each has a small, bounded set of values. Replace raw paths with route templates and move ids into logs or traces.",
+      "triggers": {
+        "keywords": [
+          "metric",
+          "counter",
+          "histogram",
+          "gauge",
+          "label",
+          "tag",
+          "statsd",
+          "prometheus"
+        ],
+        "filePatterns": [
+          "**/metrics/**",
+          "**/telemetry/**",
+          "**/monitoring/**"
+        ]
+      },
+      "severity": "low"
+    },
+    {
+      "id": "silent-job-failure",
+      "title": "A background job fails without anyone being told",
+      "category": "alerts-and-observability",
+      "pattern": "A scheduled task or worker catches its exception, logs it and exits successfully, or simply stops being scheduled. Nothing alerts, so the failure is discovered days later from its consequences: missing emails, unsent payouts, stale reports.",
+      "whereToLook": "For each new job, find what tells a human when it fails and when it does not run at all: an error-level alert, a dead-letter queue with a monitor, or a heartbeat check. Check the process exit code reflects failure.",
+      "triggers": {
+        "keywords": [
+          "cron",
+          "job",
+          "worker",
+          "heartbeat",
+          "dead letter",
+          "dlq",
+          "exit code"
+        ],
+        "filePatterns": [
+          "**/jobs/**",
+          "**/workers/**",
+          "**/cron/**"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "webhook-signature-not-verified",
+      "title": "An incoming webhook is trusted without verifying its signature",
+      "category": "untrusted-input",
+      "pattern": "A webhook endpoint parses the body and acts on it (marks paid, grants access) without checking the provider's signature against the raw body, or verifies a re-serialized body so the check always fails and someone disables it. Anyone who finds the URL can forge events.",
+      "whereToLook": "For each webhook handler, find the signature check: it must run on the raw request bytes, use a constant-time compare, reject old timestamps, and happen before any side effect. Check the endpoint is not excluded from it in a config.",
+      "triggers": {
+        "keywords": [
+          "webhook",
+          "signature",
+          "hmac",
+          "stripe-signature",
+          "x-signature",
+          "raw body"
+        ],
+        "filePatterns": [
+          "**/webhooks/**",
+          "**/webhook*"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "sql-built-by-string-concat",
+      "title": "SQL or another query language built by concatenating request input",
+      "category": "untrusted-input",
+      "pattern": "A query is assembled with string interpolation or concatenation from values that come from a request, including sort columns and filter names. Even inside an ORM, raw query helpers with interpolation allow injection.",
+      "whereToLook": "Search the diff for raw query calls ($queryRawUnsafe, query(`...${}`), knex.raw, sequelize.query) and check every value is a bound parameter. Identifiers like column names must come from an allowlist, not the request.",
+      "triggers": {
+        "keywords": [
+          "queryrawunsafe",
+          "queryraw",
+          "raw",
+          "sql",
+          "query",
+          "orderby",
+          "sort"
+        ],
+        "filePatterns": [
+          "**/*repository*",
+          "**/db/**",
+          "**/queries/**"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "server-fetches-user-url",
+      "title": "The server fetches a URL supplied by a user (SSRF)",
+      "category": "untrusted-input",
+      "pattern": "A feature downloads an image, previews a link or calls a webhook URL that the user provided. Without restrictions the server can be made to call internal services, cloud metadata endpoints or localhost, and return or act on the response.",
+      "whereToLook": "For each outbound request whose URL comes from user data, check scheme and host are allowlisted or that private, loopback and link-local addresses are blocked after DNS resolution and on every redirect.",
+      "triggers": {
+        "keywords": [
+          "imageurl",
+          "avatarurl",
+          "callbackurl",
+          "webhookurl",
+          "fetch(req",
+          "fetch(body",
+          "fetch(url",
+          "link preview",
+          "unfurl",
+          "ssrf"
+        ],
+        "filePatterns": []
+      },
+      "severity": "high"
+    },
+    {
+      "id": "user-controlled-file-path",
+      "title": "A file path built from user input allows reading or writing outside the intended folder",
+      "category": "untrusted-input",
+      "pattern": "A filename, id or archive entry from a request is joined into a filesystem path. Sequences like ../ or absolute paths escape the upload or export directory, reading secrets or overwriting files.",
+      "whereToLook": "For each path.join, path.resolve or file open that includes request data or archive entry names, check the resolved path is verified to stay inside the base directory, or that the name is replaced by a generated id.",
+      "triggers": {
+        "keywords": [
+          "path.join",
+          "path.resolve",
+          "filename",
+          "readfile",
+          "writefile",
+          "upload",
+          "unzip",
+          "extract"
+        ],
+        "filePatterns": [
+          "**/uploads/**",
+          "**/files/**",
+          "**/storage/**"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "mass-assignment-from-body",
+      "title": "Spreading the request body into a database write lets users set fields they should not",
+      "category": "untrusted-input",
+      "pattern": "An update or create passes the whole request body, or a spread of it, to the ORM. A user adds role, isAdmin, balance, ownerId or verified to the payload and the database accepts it.",
+      "whereToLook": "For each create or update in the diff, check the data comes from an explicit schema or allowlist of fields, not from req.body or a spread of it. List the sensitive columns on that model and confirm none can be set from the request.",
+      "triggers": {
+        "keywords": [
+          "req.body",
+          "...body",
+          "...req.body",
+          "data: body",
+          "data: req.body",
+          "mass assignment"
+        ],
+        "filePatterns": [
+          "**/api/**",
+          "**/routes/**",
+          "**/controllers/**"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "unescaped-html-render",
+      "title": "User content rendered as raw HTML enables script injection",
+      "category": "untrusted-input",
+      "pattern": "Content that a user can influence (profile text, comments, markdown, email templates) is rendered with dangerouslySetInnerHTML, v-html, innerHTML or an unescaped template tag. Script or event-handler attributes run in other users' sessions.",
+      "whereToLook": "Search the diff for dangerouslySetInnerHTML, innerHTML, v-html, {{{ }}} and |safe. Trace the value back to its source; if any part is user-controlled, it must pass through a maintained sanitizer with a strict allowlist.",
+      "triggers": {
+        "keywords": [
+          "dangerouslysetinnerhtml",
+          "innerhtml",
+          "v-html",
+          "sanitize",
+          "markdown",
+          "html"
+        ],
+        "filePatterns": [
+          "**/components/**",
+          "**/templates/**",
+          "**/views/**"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "external-call-without-timeout",
+      "title": "An outbound call without a timeout can hang workers and cascade into an outage",
+      "category": "error-handling",
+      "pattern": "A fetch, HTTP client call, database query or SDK request has no timeout, or uses a default of minutes. When the dependency slows down, requests pile up holding connections and memory until the whole service stops responding.",
+      "whereToLook": "For each new outbound call, find its timeout and what happens when it fires. Check fetch has an AbortSignal, clients have explicit timeouts shorter than the caller's own deadline, and retries are bounded.",
+      "triggers": {
+        "keywords": [
+          "fetch(",
+          "axios",
+          "timeout",
+          "abortsignal",
+          "got(",
+          "httpclient",
+          "requests.get",
+          "http.get"
+        ],
+        "filePatterns": [
+          "**/clients/**",
+          "**/integrations/**",
+          "**/services/**"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "swallowed-error",
+      "title": "A catch block that swallows the error turns a failure into wrong data",
+      "category": "error-handling",
+      "pattern": "An exception is caught and the code returns an empty list, null, zero or a default, or logs and continues. The caller cannot tell 'nothing there' from 'failed', so failures look like valid results and propagate as wrong data.",
+      "whereToLook": "For each new catch, check it either rethrows, returns an explicit error result the caller must handle, or handles one specific expected error. Flag empty catches, catch-all returns of defaults, and .catch(() => {}).",
+      "triggers": {
+        "keywords": [
+          "catch {",
+          "catch (",
+          ".catch(",
+          "return null",
+          "return []",
+          "swallow",
+          "ignore error"
+        ],
+        "filePatterns": []
+      },
+      "severity": "medium",
+      "alwaysCheck": false
+    },
+    {
+      "id": "floating-promise",
+      "title": "A promise that is not awaited fails silently and finishes out of order",
+      "category": "error-handling",
+      "pattern": "An async function is called without await, return or explicit error handling. Its rejection becomes an unhandled rejection or is lost, the response is sent before the work is done, and on serverless platforms the work is killed when the request ends.",
+      "whereToLook": "For each call to an async function in the diff, check its result is awaited, returned, or deliberately handed to a queue with error handling. Look for forEach with an async callback, which never waits.",
+      "triggers": {
+        "keywords": [
+          "foreach(async",
+          ".then(",
+          "void ",
+          "promise",
+          "unhandled",
+          "fire and forget",
+          "without await"
+        ],
+        "filePatterns": []
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "external-call-inside-db-transaction",
+      "title": "An external side effect inside a database transaction cannot be rolled back",
+      "category": "error-handling",
+      "pattern": "A transaction calls a payment provider, sends an email or publishes a message, then later fails and rolls back. The database forgets the operation but the outside world does not, and the transaction also holds locks for as long as the network call takes.",
+      "whereToLook": "Inside each transaction block in the diff, list every network call. Move them after commit, or use an outbox row written in the transaction and processed afterwards. Check the reverse order too: external call succeeds, then the commit fails.",
+      "triggers": {
+        "keywords": [
+          "$transaction",
+          "transaction",
+          "begin",
+          "commit",
+          "rollback",
+          "outbox",
+          "send email",
+          "publish"
+        ],
+        "filePatterns": [
+          "**/*service*",
+          "**/*repository*"
+        ]
+      },
+      "severity": "high",
+      "alwaysCheck": true
+    },
+    {
+      "id": "local-time-day-boundaries",
+      "title": "Day, week or month boundaries computed in server time instead of the user's time zone",
+      "category": "time-and-dates",
+      "pattern": "Code decides 'today', a daily limit, a streak or a billing period using the server's local time or UTC midnight, while users live in other time zones. Users near midnight get counted on the wrong day, and behaviour changes when the server's zone or daylight saving changes.",
+      "whereToLook": "For each date boundary in the diff (startOfDay, setHours(0), getDate, date truncation in SQL), check which time zone it uses and whether that matches the business rule. Look for tests at 23:30 and 00:30 in a non-UTC zone and across a DST change.",
+      "triggers": {
+        "keywords": [
+          "startofday",
+          "sethours",
+          "midnight",
+          "timezone",
+          "tz",
+          "date_trunc",
+          "daily",
+          "streak",
+          "dst"
+        ],
+        "filePatterns": []
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "date-only-as-timestamp",
+      "title": "A calendar date stored as a timestamp shifts by a day across time zones",
+      "category": "time-and-dates",
+      "pattern": "A birthday, due date or booking date is parsed with new Date('2024-05-01') or stored as a UTC timestamp at midnight. Displayed or compared in a zone west of UTC it becomes the previous day.",
+      "whereToLook": "For each field that is a calendar date rather than an instant, check it is stored as a date type or a YYYY-MM-DD string and never round-tripped through a Date object without an explicit zone.",
+      "triggers": {
+        "keywords": [
+          "birthday",
+          "birthdate",
+          "duedate",
+          "dateonly",
+          "date of birth",
+          "new date('",
+          "new date(\"",
+          "toisostring().slice"
+        ],
+        "filePatterns": []
+      },
+      "severity": "low"
+    },
+    {
+      "id": "n-plus-one-query",
+      "title": "A query inside a loop turns one page load into hundreds of database round trips",
+      "category": "performance",
+      "pattern": "Code loads a list and then, for each item, queries related data, or a GraphQL resolver or serializer lazily loads a relation per row. It is fast in development with ten rows and slow or failing in production with thousands.",
+      "whereToLook": "Look for await inside for/map loops that touches the database or an API, and for resolvers that fetch per parent. Replace with a single batched query, an include/join, or a dataloader, and check the query count in a test or log.",
+      "triggers": {
+        "keywords": [
+          "for (const",
+          "map(async",
+          "foreach(async",
+          "dataloader",
+          "resolver",
+          "findunique",
+          "findfirst",
+          "n+1",
+          "per row"
+        ],
+        "filePatterns": [
+          "**/resolvers/**",
+          "**/*service*",
+          "**/*repository*"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "unbounded-list-query",
+      "title": "A list endpoint or query with no limit returns everything once data grows",
+      "category": "performance",
+      "pattern": "A new endpoint, export or admin page fetches all matching rows with no limit or pagination. It works on test data and later loads hundreds of thousands of rows into memory, times out, or lets one user download the whole table.",
+      "whereToLook": "For each findMany, SELECT or list API in the diff, check there is a maximum page size enforced on the server, cursor or keyset pagination for large sets, and a stable sort order.",
+      "triggers": {
+        "keywords": [
+          "findmany",
+          "select *",
+          "limit",
+          "take",
+          "pagination",
+          "paginate",
+          "export"
+        ],
+        "filePatterns": [
+          "**/api/**",
+          "**/routes/**",
+          "**/*repository*"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "new-query-without-index",
+      "title": "A new query filters or sorts on columns that have no index",
+      "category": "performance",
+      "pattern": "A new lookup filters by a column, a combination of columns or a sort order that no index covers. On a large table every request becomes a full scan, which shows up as slow pages and database CPU spikes only after release.",
+      "whereToLook": "For each new where, orderBy or join condition, find the index that serves it in the schema or migrations, including column order for composite indexes. If there is none, ask for the query plan on production-sized data.",
+      "triggers": {
+        "keywords": [
+          "orderby",
+          "order by",
+          "@@index",
+          "create index",
+          "explain",
+          "lookup",
+          "full scan"
+        ],
+        "filePatterns": [
+          "**/schema.prisma",
+          "**/migrations/**",
+          "**/*repository*"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "secret-in-code",
+      "title": "A secret committed to the repository is compromised even after it is deleted",
+      "category": "secrets-and-config",
+      "pattern": "An API key, password, private key or token is hardcoded in source, a test fixture, a config file or a committed .env. Git history keeps it forever, so removing it in a later commit does not help; the secret has to be rotated.",
+      "whereToLook": "Scan added lines for long random-looking strings, key prefixes (sk_, AKIA, ghp_, xox), PEM headers and passwords in URLs. Check .env files are ignored. If a real secret was committed, require rotation, not just deletion.",
+      "triggers": {
+        "keywords": [
+          "api_key",
+          "apikey",
+          "secret",
+          "password",
+          "token",
+          "private key",
+          "sk_live",
+          ".env"
+        ],
+        "filePatterns": [
+          "**/.env*",
+          "**/config/**",
+          "**/*.pem"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "insecure-config-fallback",
+      "title": "A missing configuration value falls back to an insecure or production-looking default",
+      "category": "secrets-and-config",
+      "pattern": "Code reads an environment variable with a fallback such as a dev secret, 'changeme', a production URL, or 'true' for a debug flag. When the variable is missing in a deploy, the app starts anyway with the insecure value instead of failing fast.",
+      "whereToLook": "For each process.env read in the diff, check required values make startup fail when missing, and that no default is a secret, disables security, or points at production. Prefer one validated config module.",
+      "triggers": {
+        "keywords": [
+          "process.env",
+          "changeme",
+          "fallback",
+          "debug",
+          "?? \"",
+          "|| \"",
+          "?? '",
+          "|| '"
+        ],
+        "filePatterns": [
+          "**/config/**",
+          "**/*.env*",
+          "**/env.ts"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "sensitive-data-in-logs",
+      "title": "Tokens, passwords or personal data written to logs",
+      "category": "secrets-and-config",
+      "pattern": "A log line, error report or analytics event includes a whole request, headers, a user object or a token. Logs are kept long, copied to third parties and readable by many people, so they become a store of credentials and personal data.",
+      "whereToLook": "For each new log, error-tracking or analytics call, check what objects are passed. Whole req, headers, body, user or error objects that may contain them should be replaced by an explicit list of safe fields, with redaction configured for the rest.",
+      "triggers": {
+        "keywords": [
+          "logger",
+          "console.log",
+          "sentry",
+          "captureexception",
+          "analytics",
+          "headers",
+          "authorization",
+          "pii"
+        ],
+        "filePatterns": [
+          "**/logging/**",
+          "**/logger*"
+        ]
+      },
+      "severity": "medium"
+    },
+    {
+      "id": "breaking-change-for-old-clients",
+      "title": "An API change that breaks clients still running older versions",
+      "category": "api-contracts",
+      "pattern": "A response field is renamed, removed, made nullable or changes type, or a request field becomes required. The web app is updated in the same deploy, but mobile apps, integrations and cached frontends on older versions keep calling the old contract and break.",
+      "whereToLook": "For each change to a request or response shape, list who consumes it and which versions are still in use. Changes must be additive, or versioned, or gated until old clients are gone; check the mobile minimum supported version.",
+      "triggers": {
+        "keywords": [
+          "dto",
+          "remove field",
+          "rename",
+          "contract",
+          "openapi",
+          "mobile",
+          "min version",
+          "breaking"
+        ],
+        "filePatterns": [
+          "**/api/**",
+          "**/dto/**",
+          "**/contracts/**",
+          "**/openapi*"
+        ]
+      },
+      "severity": "high"
+    },
+    {
+      "id": "new-enum-value-unhandled",
+      "title": "A new enum or status value is not handled by every consumer",
+      "category": "api-contracts",
+      "pattern": "A new status, type or event name is added on the server. Switch statements without a default, older clients, analytics pipelines and other services that only know the old values crash, drop the record, or show it as the wrong state.",
+      "whereToLook": "For each added enum value, search every switch, map and comparison on that field across the codebase and in consumers, and check unknown values are handled explicitly. In TypeScript, check switches are exhaustive with a never check.",
+      "triggers": {
+        "keywords": [
+          "enum",
+          "union",
+          "new status",
+          "switch (",
+          "exhaustive",
+          "assertnever"
+        ],
+        "filePatterns": [
+          "**/types/**",
+          "**/schema.prisma",
+          "**/enums/**"
+        ]
+      },
+      "severity": "medium"
     }
   ]
 }

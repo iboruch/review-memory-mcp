@@ -1,0 +1,324 @@
+{
+  "cases": [
+    {
+      "id": "stripe-checkout-completed-handler",
+      "description": "Handle checkout.session.completed to mark orders paid",
+      "diff": "diff --git a/apps/api/src/routes/billing/stripe.ts b/apps/api/src/routes/billing/stripe.ts\n+++ b/apps/api/src/routes/billing/stripe.ts\n@@ -1,0 +1,0 @@\n+router.post('/hooks/stripe', express.json(), async (req, res) => {\n+  const event = req.body as Stripe.Event;\n+  if (event.type === 'checkout.session.completed') {\n+    const session = event.data.object as Stripe.Checkout.Session;\n+    const order = await db.order.findUnique({ where: { id: session.metadata!.orderId } });\n+    if (order && order.status !== 'PAID') {\n+      await db.order.update({ where: { id: order.id }, data: { status: 'PAID', paidAt: new Date() } });\n+      await grantSeats(order.accountId, order.seats);\n+    }\n+  }\n+  res.json({ received: true });\n+});\n",
+      "expected": [
+        "webhook-signature-not-verified",
+        "check-then-write-race"
+      ]
+    },
+    {
+      "id": "account-settings-patch",
+      "description": "Let users edit their profile from the settings page",
+      "diff": "diff --git a/src/server/controllers/accountController.ts b/src/server/controllers/accountController.ts\n+++ b/src/server/controllers/accountController.ts\n@@ -1,0 +1,0 @@\n+export async function updateAccount(req: AuthedRequest, res: Response) {\n+  const updated = await prisma.user.update({\n+    where: { id: req.user.id },\n+    data: { ...req.body, updatedAt: new Date() },\n+  });\n+  res.json(toPublicUser(updated));\n+}\n",
+      "expected": [
+        "mass-assignment-from-body"
+      ]
+    },
+    {
+      "id": "invoice-pdf-download-route",
+      "description": "Add PDF download for invoices",
+      "diff": "diff --git a/app/api/invoices/[invoiceId]/pdf/route.ts b/app/api/invoices/[invoiceId]/pdf/route.ts\n+++ b/app/api/invoices/[invoiceId]/pdf/route.ts\n@@ -1,0 +1,0 @@\n+export async function GET(_req: Request, { params }: { params: { invoiceId: string } }) {\n+  const session = await getServerSession(authOptions);\n+  if (!session) return new Response('Unauthorized', { status: 401 });\n+\n+  const invoice = await prisma.invoice.findUnique({\n+    where: { id: params.invoiceId },\n+    include: { lines: true, customer: true },\n+  });\n+  if (!invoice) return new Response('Not found', { status: 404 });\n+\n+  const pdf = await renderInvoicePdf(invoice);\n+  return new Response(pdf, { headers: { 'Content-Type': 'application/pdf' } });\n+}\n",
+      "expected": [
+        "auth-present-not-enforced"
+      ]
+    },
+    {
+      "id": "django-sales-report-sorting",
+      "description": "Allow sorting the sales report by any column",
+      "diff": "diff --git a/reports/views.py b/reports/views.py\n+++ b/reports/views.py\n@@ -1,0 +1,0 @@\n+def sales_report(request):\n+    sort = request.GET.get(\"sort\", \"created_at\")\n+    direction = \"DESC\" if request.GET.get(\"desc\") else \"ASC\"\n+    with connection.cursor() as cur:\n+        cur.execute(\n+            f\"SELECT id, sku, qty, total FROM sales_line \"\n+            f\"WHERE store_id = %s ORDER BY {sort} {direction}\",\n+            [request.user.store_id],\n+        )\n+        rows = cur.fetchall()\n+    return JsonResponse({\"rows\": rows})\n",
+      "expected": [
+        "sql-built-by-string-concat"
+      ]
+    },
+    {
+      "id": "go-avatar-from-link",
+      "description": "Import profile picture from a link the user pastes",
+      "diff": "diff --git a/internal/profile/avatar.go b/internal/profile/avatar.go\n+++ b/internal/profile/avatar.go\n@@ -1,0 +1,0 @@\n+func (h *Handler) ImportAvatar(w http.ResponseWriter, r *http.Request) {\n+\tvar body struct{ ImageURL string `json:\"image_url\"` }\n+\tif err := json.NewDecoder(r.Body).Decode(&body); err != nil {\n+\t\thttp.Error(w, \"bad request\", http.StatusBadRequest)\n+\t\treturn\n+\t}\n+\tresp, err := http.Get(body.ImageURL)\n+\tif err != nil {\n+\t\thttp.Error(w, \"could not download\", http.StatusBadGateway)\n+\t\treturn\n+\t}\n+\tdefer resp.Body.Close()\n+\timg, _ := io.ReadAll(resp.Body)\n+\tkey, err := h.store.PutAvatar(r.Context(), userID(r), img)\n+\tif err != nil {\n+\t\thttp.Error(w, \"store failed\", http.StatusInternalServerError)\n+\t\treturn\n+\t}\n+\twriteJSON(w, map[string]string{\"key\": key})\n+}\n",
+      "expected": [
+        "server-fetches-user-url",
+        "external-call-without-timeout"
+      ]
+    },
+    {
+      "id": "csv-export-download",
+      "description": "Serve previously generated CSV exports",
+      "diff": "diff --git a/server/exports/download.js b/server/exports/download.js\n+++ b/server/exports/download.js\n@@ -1,0 +1,0 @@\n+const EXPORT_ROOT = path.resolve(__dirname, '../../var/exports');\n+\n+router.get('/exports/download', requireLogin, (req, res) => {\n+  const filePath = path.join(EXPORT_ROOT, req.query.name);\n+  if (!fs.existsSync(filePath)) return res.status(404).end();\n+  res.setHeader('Content-Disposition', `attachment; filename=\"${req.query.name}\"`);\n+  fs.createReadStream(filePath).pipe(res);\n+});\n",
+      "expected": [
+        "user-controlled-file-path"
+      ]
+    },
+    {
+      "id": "seller-about-markdown",
+      "description": "Render seller 'about' section with markdown formatting",
+      "diff": "diff --git a/web/components/storefront/SellerAbout.tsx b/web/components/storefront/SellerAbout.tsx\n+++ b/web/components/storefront/SellerAbout.tsx\n@@ -1,0 +1,0 @@\n+import { marked } from 'marked';\n+\n+export function SellerAbout({ seller }: { seller: Seller }) {\n+  const html = marked.parse(seller.aboutText ?? '');\n+  return (\n+    <section className=\"seller-about\">\n+      <h2>About {seller.displayName}</h2>\n+      <div className=\"prose\" dangerouslySetInnerHTML={{ __html: html }} />\n+    </section>\n+  );\n+}\n",
+      "expected": [
+        "unescaped-html-render"
+      ]
+    },
+    {
+      "id": "edge-middleware-role-claims",
+      "description": "Read role from the session token in edge middleware",
+      "diff": "diff --git a/middleware.ts b/middleware.ts\n+++ b/middleware.ts\n@@ -1,0 +1,0 @@\n+import { decodeJwt } from 'jose';\n+\n+export function middleware(req: NextRequest) {\n+  const raw = req.cookies.get('sid')?.value;\n+  if (!raw) return NextResponse.redirect(new URL('/login', req.url));\n+  const claims = decodeJwt(raw) as { sub: string; role: string };\n+  if (req.nextUrl.pathname.startsWith('/admin') && claims.role !== 'admin') {\n+    return NextResponse.redirect(new URL('/', req.url));\n+  }\n+  const headers = new Headers(req.headers);\n+  headers.set('x-user-id', claims.sub);\n+  return NextResponse.next({ request: { headers } });\n+}\n",
+      "expected": [
+        "token-decoded-not-verified"
+      ]
+    },
+    {
+      "id": "orders-region-column",
+      "description": "Add region to orders for the EU data residency work",
+      "diff": "diff --git a/db/migrations/20261104120000_orders_region.sql b/db/migrations/20261104120000_orders_region.sql\n+++ b/db/migrations/20261104120000_orders_region.sql\n@@ -1,0 +1,0 @@\n+ALTER TABLE orders ADD COLUMN region varchar(8) NOT NULL;\n+CREATE INDEX idx_orders_region_created ON orders (region, created_at);\n",
+      "expected": [
+        "required-column-without-backfill",
+        "migration-locks-hot-table"
+      ]
+    },
+    {
+      "id": "drop-legacy-fullname",
+      "description": "Remove users.full_name now that we use first/last name",
+      "diff": "diff --git a/prisma/migrations/20261110_drop_full_name/migration.sql b/prisma/migrations/20261110_drop_full_name/migration.sql\n+++ b/prisma/migrations/20261110_drop_full_name/migration.sql\n@@ -1,0 +1,0 @@\n+ALTER TABLE \"User\" DROP COLUMN \"full_name\";\ndiff --git a/src/users/userRepo.ts b/src/users/userRepo.ts\n+++ b/src/users/userRepo.ts\n@@ -1,0 +1,0 @@\n-  select: { id: true, fullName: true, email: true },\n+  select: { id: true, firstName: true, lastName: true, email: true },\n",
+      "expected": [
+        "destructive-migration-same-deploy"
+      ]
+    },
+    {
+      "id": "normalise-currency-codes",
+      "description": "Fill in missing currency on historical transactions",
+      "diff": "diff --git a/migrations/versions/8f2c1a_fill_currency.py b/migrations/versions/8f2c1a_fill_currency.py\n+++ b/migrations/versions/8f2c1a_fill_currency.py\n@@ -1,0 +1,0 @@\n+def upgrade():\n+    op.execute(\n+        \"\"\"\n+        UPDATE transactions\n+        SET currency = COALESCE(accounts.default_currency, 'USD')\n+        FROM accounts\n+        WHERE transactions.account_id = accounts.id\n+          AND transactions.currency IS NULL\n+        \"\"\"\n+    )\n",
+      "expected": [
+        "unbatched-backfill"
+      ]
+    },
+    {
+      "id": "cart-subtotal-with-tax",
+      "description": "Compute cart subtotal and tax on the server",
+      "diff": "diff --git a/packages/checkout/src/totals.ts b/packages/checkout/src/totals.ts\n+++ b/packages/checkout/src/totals.ts\n@@ -1,0 +1,0 @@\n+export function computeTotals(items: CartItem[], taxRate: number) {\n+  let subtotal = 0;\n+  for (const item of items) {\n+    subtotal += parseFloat(item.unitPrice) * item.quantity;\n+  }\n+  const tax = subtotal * taxRate;\n+  const total = subtotal + tax;\n+  return { subtotal, tax, total, matchesQuote: total === items.quoteTotal };\n+}\n",
+      "expected": [
+        "float-for-money"
+      ]
+    },
+    {
+      "id": "pay-in-three-schedule",
+      "description": "Generate a three-instalment payment plan",
+      "diff": "diff --git a/billing/plans/installments.py b/billing/plans/installments.py\n+++ b/billing/plans/installments.py\n@@ -1,0 +1,0 @@\n+def build_schedule(total_cents: int, parts: int, start: date) -> list[Installment]:\n+    each = round(total_cents / parts)\n+    return [\n+        Installment(due=start + relativedelta(months=i), amount_cents=each)\n+        for i in range(parts)\n+    ]\n",
+      "expected": [
+        "split-amounts-dont-sum"
+      ]
+    },
+    {
+      "id": "wallet-topup-endpoint",
+      "description": "Top up wallet after card authorisation",
+      "diff": "diff --git a/services/wallet/handlers/topup.go b/services/wallet/handlers/topup.go\n+++ b/services/wallet/handlers/topup.go\n@@ -1,0 +1,0 @@\n+func (s *Server) TopUp(w http.ResponseWriter, r *http.Request) {\n+\tkey := r.Header.Get(\"Idempotency-Key\")\n+\tif seen, _ := s.redis.SetNX(r.Context(), \"topup:\"+key, 1, 24*time.Hour).Result(); !seen {\n+\t\twriteJSON(w, http.StatusOK, map[string]string{\"status\": \"duplicate\"})\n+\t\treturn\n+\t}\n+\tvar req topUpRequest\n+\t_ = json.NewDecoder(r.Body).Decode(&req)\n+\t_, err := s.db.ExecContext(r.Context(),\n+\t\t`UPDATE wallets SET balance_cents = balance_cents + $1 WHERE user_id = $2`,\n+\t\treq.AmountCents, currentUser(r))\n+\tif err != nil {\n+\t\thttp.Error(w, \"failed\", http.StatusInternalServerError)\n+\t\treturn\n+\t}\n+\twriteJSON(w, http.StatusOK, map[string]string{\"status\": \"ok\"})\n+}\n",
+      "expected": [
+        "idempotency-key-from-client",
+        "balance-without-ledger"
+      ]
+    },
+    {
+      "id": "charge-with-backoff",
+      "description": "Make renewals resilient to provider hiccups",
+      "diff": "diff --git a/src/jobs/renewals/chargeCustomer.ts b/src/jobs/renewals/chargeCustomer.ts\n+++ b/src/jobs/renewals/chargeCustomer.ts\n@@ -1,0 +1,0 @@\n+import pRetry from 'p-retry';\n+\n+export async function chargeRenewal(sub: Subscription) {\n+  return pRetry(\n+    () =>\n+      paymentsClient.charges.create({\n+        customer: sub.providerCustomerId,\n+        amount: sub.priceCents,\n+        currency: sub.currency,\n+        description: `Renewal ${sub.id}`,\n+      }),\n+    { retries: 4, minTimeout: 2000 },\n+  );\n+}\n",
+      "expected": [
+        "retry-non-idempotent-call"
+      ]
+    },
+    {
+      "id": "product-price-edit-admin",
+      "description": "Admins can edit product prices",
+      "diff": "diff --git a/api/catalog/products.py b/api/catalog/products.py\n+++ b/api/catalog/products.py\n@@ -1,0 +1,0 @@\n+def get_product(product_id: int) -> dict:\n+    cached = redis_client.get(f\"product:{product_id}\")\n+    if cached:\n+        return json.loads(cached)\n+    product = Product.objects.get(pk=product_id)\n+    data = ProductSerializer(product).data\n+    redis_client.set(f\"product:{product_id}\", json.dumps(data), ex=3600)\n+    return data\n+\n+\n+def update_price(product_id: int, new_price: Decimal) -> None:\n+    Product.objects.filter(pk=product_id).update(price=new_price)\n",
+      "expected": [
+        "cache-stale-after-write"
+      ]
+    },
+    {
+      "id": "refund-service-spec",
+      "description": "Add specs for partial refunds",
+      "diff": "diff --git a/src/refunds/__tests__/refundService.spec.ts b/src/refunds/__tests__/refundService.spec.ts\n+++ b/src/refunds/__tests__/refundService.spec.ts\n@@ -1,0 +1,0 @@\n+describe('RefundService', () => {\n+  it.only('refunds part of a captured payment', async () => {\n+    const svc = new RefundService(fakeGateway());\n+    const r = await svc.refund('pay_1', 500);\n+    expect(r.status).toBe('succeeded');\n+  });\n+\n+  it('rejects refunds larger than the capture', async () => {\n+    const svc = new RefundService(fakeGateway());\n+    await expect(svc.refund('pay_1', 99999)).rejects.toThrow();\n+  });\n+});\n",
+      "expected": [
+        "focused-or-skipped-test-committed"
+      ]
+    },
+    {
+      "id": "discount-engine-unit-test",
+      "description": "Cover the loyalty discount calculation",
+      "diff": "diff --git a/tests/pricing/test_loyalty.py b/tests/pricing/test_loyalty.py\n+++ b/tests/pricing/test_loyalty.py\n@@ -1,0 +1,0 @@\n+def test_gold_member_discount(mocker):\n+    calc = mocker.patch(\"pricing.loyalty.calculate_discount\", return_value=Decimal(\"15.00\"))\n+    result = calc(customer=make_customer(tier=\"gold\"), basket_total=Decimal(\"100.00\"))\n+    assert result == Decimal(\"15.00\")\n+    calc.assert_called_once()\n",
+      "expected": [
+        "test-pins-nothing"
+      ]
+    },
+    {
+      "id": "receipt-email-template-update",
+      "description": "Switch receipt email to the new price formatter",
+      "diff": "diff --git a/src/emails/receipt.ts b/src/emails/receipt.ts\n+++ b/src/emails/receipt.ts\n@@ -1,0 +1,0 @@\n-  const line = `${item.name} x${item.qty} — $${item.price.toFixed(2)}`;\n+  const line = `${item.name} x${item.qty} — ${formatPrice(item.price, locale)}`;\ndiff --git a/src/emails/__snapshots__/receipt.test.ts.snap b/src/emails/__snapshots__/receipt.test.ts.snap\n+++ b/src/emails/__snapshots__/receipt.test.ts.snap\n@@ -1,0 +1,0 @@\n-    \"Coffee beans x2 — $24.00\n-Grinder x1 — $89.00\n-Total: $113.00\",\n+    \"Coffee beans x2 — NaN\n+Grinder x1 — NaN\n+Total: NaN\",\n",
+      "expected": [
+        "snapshot-updated-to-pass"
+      ]
+    },
+    {
+      "id": "http-latency-histogram",
+      "description": "Add per-route latency metrics",
+      "diff": "diff --git a/src/observability/httpMetrics.ts b/src/observability/httpMetrics.ts\n+++ b/src/observability/httpMetrics.ts\n@@ -1,0 +1,0 @@\n+const httpDuration = new client.Histogram({\n+  name: 'http_request_duration_seconds',\n+  help: 'request latency',\n+  labelNames: ['route', 'user', 'status'],\n+});\n+\n+export function metricsMiddleware(req: Request, res: Response, next: NextFunction) {\n+  const end = httpDuration.startTimer();\n+  res.on('finish', () => {\n+    end({ route: req.originalUrl, user: req.user?.id ?? 'anon', status: String(res.statusCode) });\n+  });\n+  next();\n+}\n",
+      "expected": [
+        "high-cardinality-metric-labels"
+      ]
+    },
+    {
+      "id": "payout-reconciler",
+      "description": "Reconcile provider settlements against our payout records",
+      "diff": "diff --git a/workers/reconcile/settlements.ts b/workers/reconcile/settlements.ts\n+++ b/workers/reconcile/settlements.ts\n@@ -1,0 +1,0 @@\n+for (const s of settlements) {\n+  const payout = await payouts.findByProviderRef(s.reference);\n+  if (!payout) {\n+    logger.info({ ref: s.reference }, 'settlement processed');\n+    continue;\n+  }\n+  if (payout.amountCents !== s.amountCents) {\n+    logger.info({ ref: s.reference, ours: payout.amountCents, theirs: s.amountCents }, 'settlement processed');\n+    continue;\n+  }\n+  await payouts.markSettled(payout.id, s.settledAt);\n+  logger.info({ ref: s.reference }, 'settlement processed');\n+}\n",
+      "expected": [
+        "alert-indistinguishable-from-happy-path"
+      ]
+    },
+    {
+      "id": "weekly-digest-celery-task",
+      "description": "Send weekly digest emails via Celery beat",
+      "diff": "diff --git a/notifications/tasks.py b/notifications/tasks.py\n+++ b/notifications/tasks.py\n@@ -1,0 +1,0 @@\n+@shared_task\n+def send_weekly_digest():\n+    try:\n+        users = User.objects.filter(digest_enabled=True, last_digest_sent__lt=now() - timedelta(days=7))\n+        for user in users:\n+            send_mail_template(\"weekly_digest\", user.email, build_digest(user))\n+            user.last_digest_sent = now()\n+            user.save(update_fields=[\"last_digest_sent\"])\n+    except Exception:\n+        logger.exception(\"digest failed\")\n+        return\n",
+      "expected": [
+        "silent-job-failure",
+        "job-not-safe-to-run-twice"
+      ]
+    },
+    {
+      "id": "recommendations-widget",
+      "description": "Show 'you may also like' on product pages",
+      "diff": "diff --git a/lib/recommendations.ts b/lib/recommendations.ts\n+++ b/lib/recommendations.ts\n@@ -1,0 +1,0 @@\n+export async function getRelatedProducts(productId: string): Promise<Product[]> {\n+  try {\n+    const res = await recoClient.get(`/v1/related/${productId}`);\n+    return res.data.items;\n+  } catch (e) {\n+    return [];\n+  }\n+}\n",
+      "expected": [
+        "swallowed-error"
+      ]
+    },
+    {
+      "id": "checkout-place-order",
+      "description": "Place order and charge card atomically",
+      "diff": "diff --git a/src/orders/placeOrder.ts b/src/orders/placeOrder.ts\n+++ b/src/orders/placeOrder.ts\n@@ -1,0 +1,0 @@\n+export async function placeOrder(cartId: string, userId: string) {\n+  return prisma.$transaction(async (tx) => {\n+    const cart = await tx.cart.findUniqueOrThrow({ where: { id: cartId }, include: { items: true } });\n+    const order = await tx.order.create({ data: { userId, totalCents: cart.totalCents, status: 'PENDING' } });\n+    const charge = await paymentGateway.capture({ customer: userId, amount: cart.totalCents, orderId: order.id });\n+    await tx.inventory.decrementMany(cart.items);\n+    await mailer.send('order-confirmation', { orderId: order.id });\n+    return tx.order.update({ where: { id: order.id }, data: { status: 'PAID', chargeId: charge.id } });\n+  });\n+}\n",
+      "expected": [
+        "external-call-inside-db-transaction"
+      ]
+    },
+    {
+      "id": "signup-route-welcome-flow",
+      "description": "Send welcome email and CRM sync after signup",
+      "diff": "diff --git a/api/auth/signup.js b/api/auth/signup.js\n+++ b/api/auth/signup.js\n@@ -1,0 +1,0 @@\n+export default async function handler(req, res) {\n+  logger.info('signup attempt', { body: req.body, headers: req.headers });\n+  const user = await createUser(req.body.email, req.body.password);\n+  sendWelcomeEmail(user);\n+  crm.upsertContact({ email: user.email, source: 'signup' });\n+  res.status(201).json({ id: user.id });\n+}\n",
+      "expected": [
+        "floating-promise",
+        "sensitive-data-in-logs"
+      ]
+    },
+    {
+      "id": "merge-old-approval",
+      "description": "Merge feature branch approved last week",
+      "query": "This one got approved and CI went green ten days ago. Since then main picked up the ledger refactor that touches the same services. Going to squash-merge it as-is, no need to re-run anything right?",
+      "expected": [
+        "stale-verification-after-base-moved"
+      ]
+    },
+    {
+      "id": "carrier-rates-tested-with-msw",
+      "description": "New shipping-rates integration",
+      "query": "Added live shipping quotes from the carrier. I verified everything end to end locally using msw handlers that return the sample responses from their docs, and with NEXT_PUBLIC_RATES_V2=true in my .env.local.",
+      "expected": [
+        "verified-against-wrong-environment"
+      ]
+    },
+    {
+      "id": "trial-expiry-regression",
+      "description": "Fix trial accounts expiring a day early",
+      "query": "Fixes the trial ending one day early. Added a regression test that creates a trial with expiresAt = Date.now() + 14 days and asserts isTrialActive() is true; ran it on this branch and it's green.",
+      "expected": [
+        "fix-without-failing-test-first",
+        "test-depends-on-real-clock"
+      ]
+    },
+    {
+      "id": "hide-owner-only-buttons",
+      "description": "Hide workspace danger-zone actions for non-owners",
+      "query": "Members who aren't workspace owners no longer see the 'Delete workspace' and 'Transfer billing' buttons in Settings. Backend routes for those actions are untouched in this PR.",
+      "expected": [
+        "authorization-only-in-ui"
+      ]
+    },
+    {
+      "id": "policy-sidecar-outage-handling",
+      "description": "Keep dashboards up when the authz sidecar is down",
+      "query": "We had pages 500ing whenever the OPA sidecar restarted. Wrapped the allow() call in try/catch; on error we now log a warning and let the request continue so users aren't blocked.",
+      "expected": [
+        "permission-check-fails-open"
+      ]
+    },
+    {
+      "id": "admin-orders-listing",
+      "description": "Admin orders page",
+      "query": "New GET /admin/orders that returns all orders along with customer name and line items for the ops team. The serializer reads order.customer and order.items for each order in the result.",
+      "expected": [
+        "n-plus-one-query",
+        "unbounded-list-query"
+      ]
+    },
+    {
+      "id": "billing-page-subscription-lookup",
+      "description": "Billing page lists subscriptions for a customer",
+      "query": "The billing page now looks up subscriptions by (provider_customer_id, status) and orders them by current_period_end desc. Subscriptions table is ~40M rows; no schema changes in this PR.",
+      "expected": [
+        "new-query-without-index"
+      ]
+    },
+    {
+      "id": "workout-streaks",
+      "description": "Workout streak counter",
+      "query": "Streaks: a user keeps their streak if they logged a workout today or yesterday. We compute those with dayjs().startOf('day') inside the Lambda and compare against workout.loggedAt.",
+      "expected": [
+        "local-time-day-boundaries"
+      ]
+    },
+    {
+      "id": "mailer-config-for-staging",
+      "description": "Get transactional email working on staging",
+      "query": "Added config/mailer.ts with the SendGrid API key inline for now so staging can send, will move it to Vault later. Also SESSION_SECRET falls back to 'local-dev-secret' if it isn't set so new devs don't trip over it.",
+      "expected": [
+        "secret-in-code",
+        "insecure-config-fallback"
+      ]
+    },
+    {
+      "id": "orders-api-v2-cleanup",
+      "description": "Orders API cleanup before mobile release",
+      "query": "Cleaning up GET /orders: `status` is renamed to `state` and `total` is now an object {amount, currency} instead of a number. Also introduces an `on_hold` state used by the new fraud review queue. Web app updated in the same PR.",
+      "expected": [
+        "breaking-change-for-old-clients",
+        "new-enum-value-unhandled"
+      ]
+    },
+    {
+      "id": "readme-typo-fix",
+      "description": "Fix typo in README install section",
+      "diff": "diff --git a/README.md b/README.md\n+++ b/README.md\n@@ -1,0 +1,0 @@\n-Run `pnpm install` and then `pnpm dev` to start the developement server.\n+Run `pnpm install` and then `pnpm dev` to start the development server.\n",
+      "expected": []
+    },
+    {
+      "id": "button-hover-colour",
+      "description": "Tweak primary button hover colour",
+      "diff": "diff --git a/src/styles/buttons.css b/src/styles/buttons.css\n+++ b/src/styles/buttons.css\n@@ -1,0 +1,0 @@\n-.btn-primary:hover {\n-  background-color: #2563eb;\n-}\n+.btn-primary:hover {\n+  background-color: #1d4ed8;\n+}\n",
+      "expected": []
+    },
+    {
+      "id": "rename-loop-variable",
+      "description": "Rename a local variable for readability",
+      "diff": "diff --git a/src/utils/formatList.ts b/src/utils/formatList.ts\n+++ b/src/utils/formatList.ts\n@@ -1,0 +1,0 @@\n-export function formatList(names: string[]): string {\n-  const xs = names.map((n) => n.trim()).filter(Boolean);\n-  if (xs.length <= 1) return xs.join('');\n-  return xs.slice(0, -1).join(', ') + ' and ' + xs.at(-1);\n-}\n+export function formatList(names: string[]): string {\n+  const trimmedNames = names.map((n) => n.trim()).filter(Boolean);\n+  if (trimmedNames.length <= 1) return trimmedNames.join('');\n+  return trimmedNames.slice(0, -1).join(', ') + ' and ' + trimmedNames.at(-1);\n+}\n",
+      "expected": []
+    },
+    {
+      "id": "bump-prettier",
+      "description": "Bump prettier dev dependency",
+      "diff": "diff --git a/package.json b/package.json\n+++ b/package.json\n@@ -1,0 +1,0 @@\n-    \"prettier\": \"^3.3.2\",\n+    \"prettier\": \"^3.3.3\",\n",
+      "expected": []
+    },
+    {
+      "id": "explain-retry-constant",
+      "description": "Add a comment explaining a constant",
+      "diff": "diff --git a/internal/ui/pagination.go b/internal/ui/pagination.go\n+++ b/internal/ui/pagination.go\n@@ -1,0 +1,0 @@\n-const defaultPageSize = 25\n+// defaultPageSize matches the number of rows that fit on the dashboard\n+// table without scrolling at 1080p.\n+const defaultPageSize = 25\n",
+      "expected": []
+    }
+  ]
+}

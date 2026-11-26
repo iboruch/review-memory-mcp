@@ -1,7 +1,7 @@
 {
   "name": "review-memory-mcp",
-  "version": "0.1.0",
-  "description": "MCP server that gives coding agents a retrievable library of bug patterns for code review, with an eval suite.",
+  "version": "1.0.0",
+  "description": "MCP server that gives coding agents a searchable library of 46 bug patterns for code review, with a held-out retrieval eval.",
   "license": "MIT",
   "author": "Igor Boruch",
   "type": "module",
@@ -10,7 +10,10 @@
   },
   "files": [
     "dist",
-    "data/lessons.json"
+    "data/lessons.json",
+    "skill/SKILL.md",
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20"
@@ -21,7 +24,8 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "eval": "tsx eval/run.ts",
-    "eval:gate": "tsx eval/run.ts --gate"
+    "eval:gate": "tsx eval/run.ts --gate",
+    "prepublishOnly": "npm run typecheck && npm test && npm run eval:gate && npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -32,5 +36,24 @@
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "code-review",
+    "claude-code",
+    "cursor",
+    "ai-agents",
+    "bug-patterns",
+    "agent-memory",
+    "llm"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iboruch/review-memory-mcp.git"
+  },
+  "homepage": "https://github.com/iboruch/review-memory-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/iboruch/review-memory-mcp/issues"
   }
 }
