@@ -51,7 +51,34 @@ What this shows: structure beats a flat file by about 30 points of recall, and c
 
 CI runs `npm run eval:gate` on every push. It fails if hybrid drops below 90% recall on dev or 75% on held-out, or gets noisier on harmless changes, so a new lesson or a retrieval tweak can't silently make the agent worse.
 
-Roadmap: an embedding strategy (optional dependency), and an end-to-end eval where an agent reviews diffs with seeded bugs, with vs without this server.
+### End-to-end: does it make a reviewer catch more bugs?
+
+Retrieval recall only matters if a reviewer actually catches more. `npm run eval:e2e` tests that directly: the same model reviews the same pull request twice, once with a plain senior-reviewer prompt and once with what the [skill](skill/SKILL.md) pulls from the server (`search_lessons` top 5 plus the always-check list). Nothing else changes between the two runs.
+
+- **32 pull requests** ([`eval/e2e/cases.json`](eval/e2e/cases.json)) written by a separate agent that saw only the lesson titles, never their text or triggers. They are realistic TypeScript, Python and SQL changes with 32 planted bugs: 25 are an instance of some lesson, 7 are bugs no lesson covers (off-by-one, operator precedence, a mutated shared default…). 4 PRs are clean but touch payments, auth, migrations and dates.
+- **Scoring:** a bug counts as caught if a finding points within a few lines of it *and* a judge model (Sonnet) confirms the finding describes that bug. The judge never sees which condition a review came from. Without the judge, any finding that happens to land nearby gets credit, which rewards reviewers that report a lot. The plain line-match rate is printed alongside.
+- Reviewers run through `claude -p` in an empty folder with no tools, MCP servers or settings, 3–5 runs per PR and condition. Every review and judgement is saved in [`eval/e2e/results/`](eval/e2e/results/).
+
+| reviewer | PR size | bugs caught, plain | bugs caught, with review-memory | missed bugs |
+|---|---|---|---|---|
+| Haiku 5.5 | one change per PR | 95% | 97% | 5 → 3 |
+| Sonnet 5.5 | one change per PR | 96% | 97% | 4 → 3 |
+| Haiku 5.5 | 6 changes per PR | 82% | **88%** | 29 → 20 |
+| Sonnet 5.5 | 6 changes per PR | 91% | **96%** | 15 → 6 |
+
+On small, focused PRs current models already catch almost everything, so memory adds little to the catch rate. It does make them quieter: on the clean PRs, Sonnet raised a false alarm in 67% of reviews without memory and 42% with it (Haiku: 67% → 58%).
+
+Large PRs are where reviews actually slip, and where memory pays: `--bundle 6` merges six PRs into one diff of 150–200 lines across 6–8 files. There, review-memory cut Sonnet's missed bugs by 60% and Haiku's by 30%. On bugs that a lesson covers, Haiku went from 78% to 87% and Sonnet from 88% to 95%.
+
+What it doesn't show: on large PRs Haiku caught slightly fewer of the *uncovered* bugs with memory (94% → 89%, 2 extra misses out of 35). The checklist may pull attention away from bugs it doesn't mention. The set is small (32 PRs, 6 bundles from one shuffle), and the judge is from the same model family as the reviewers. Run `npm run eval:e2e -- --report --misses` to see every miss.
+
+```bash
+npm run eval:e2e -- --model haiku --reps 3              # one change per PR
+npm run eval:e2e -- --model sonnet --bundle 6 --reps 5  # six changes per PR
+npm run eval:e2e -- --report --misses                   # tables from saved results, no model calls
+```
+
+Roadmap: an embedding strategy (optional dependency), more and larger end-to-end PRs, and agent-driven runs where the reviewer calls the MCP tools itself instead of getting the results in its prompt.
 
 ## Install
 
@@ -90,6 +117,7 @@ A pack is a JSON file `{ "name": "...", "lessons": [ ... ] }` using the same sch
 npm install
 npm test                    # unit + in-memory MCP client tests
 npm run eval -- --misses    # eval tables, with every miss listed
+npm run eval:e2e -- --report  # end-to-end review results (re-run with --model to call models)
 npm run dev                 # run the server over stdio
 ```
 
