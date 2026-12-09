@@ -59,6 +59,8 @@ Retrieval recall only matters if a reviewer actually catches more. `npm run eval
 - **Scoring:** a bug counts as caught if a finding points within a few lines of it *and* a judge model (Sonnet) confirms the finding describes that bug. The judge never sees which condition a review came from. Without the judge, any finding that happens to land nearby gets credit, which rewards reviewers that report a lot. The plain line-match rate is printed alongside.
 - Reviewers run through `claude -p` in an empty folder with no tools, MCP servers or settings, 3–5 runs per PR and condition. Every review and judgement is saved in [`eval/e2e/results/`](eval/e2e/results/).
 
+![Missed bugs on 6-change PRs: Sonnet 15 without memory, 6 with; Haiku 29 without, 20 with](docs/e2e-card.png)
+
 | reviewer | PR size | bugs caught, plain | bugs caught, with review-memory | missed bugs |
 |---|---|---|---|---|
 | Haiku 5.5 | one change per PR | 95% | 97% | 5 → 3 |
