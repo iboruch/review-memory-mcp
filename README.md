@@ -9,6 +9,8 @@ An MCP server that gives coding agents (Claude Code, Cursor, Codex, Copilot…) 
 claude mcp add review-memory -- npx -y review-memory-mcp
 ```
 
+▶ [34-second demo](docs/demo.webm): a condensed replay of a real Claude Code session. Sonnet calls the server, checks each pattern it returns, and finds all 3 bugs planted in a 45-line change.
+
 **Why it exists.** I run a builder agent and an adversarial reviewer agent on a production codebase. Every bug that slips past review becomes a written lesson the reviewer must check next time. Past ~180 lessons, the reviewer started missing lessons that were clearly in its notes: a flat, append-only file doesn't scale as agent memory. Filing lessons by failure mode, with an index and a short always-check list, fixed it. This project rebuilds that idea as a reusable server, with general patterns written from scratch, and measures it.
 
 ## What the agent gets
