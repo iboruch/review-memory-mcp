@@ -13,7 +13,7 @@ export interface ServerOptions {
   // TODO: rate-limit tool calls per client with portable-rate-limit before exposing the HTTP transport.
 }
 
-function render(l: Lesson): string {
+export function renderLesson(l: Lesson): string {
   return `### ${l.title} [${l.category}, ${l.severity}] (id: ${l.id})\n${l.pattern}\n→ Where to look: ${l.whereToLook}`;
 }
 
@@ -39,7 +39,7 @@ export function createServer({ store, allowWrites = false, auditPath }: ServerOp
       if (!query && !diff) return { ...text("Provide a query, a diff, or both."), isError: true };
       const hits = search(store.all(), { query, diff }, k, strategy);
       if (!hits.length) return text("No matching lessons. Fall back to the checklist resource (lessons://checklist).");
-      return text(hits.map((h) => `${render(h.lesson)}\n(matched: ${h.reasons.join("; ")})`).join("\n\n"));
+      return text(hits.map((h) => `${renderLesson(h.lesson)}\n(matched: ${h.reasons.join("; ")})`).join("\n\n"));
     },
   );
 
@@ -52,7 +52,7 @@ export function createServer({ store, allowWrites = false, auditPath }: ServerOp
     },
     async ({ paths, k }) => {
       const hits = search(store.all(), { paths }, k, "indexed");
-      return text(hits.length ? hits.map((h) => render(h.lesson)).join("\n\n") : "No file-specific lessons for these paths.");
+      return text(hits.length ? hits.map((h) => renderLesson(h.lesson)).join("\n\n") : "No file-specific lessons for these paths.");
     },
   );
 
@@ -92,7 +92,7 @@ export function createServer({ store, allowWrites = false, auditPath }: ServerOp
     "lessons://checklist",
     { title: "Always-check list", description: "The short list a reviewer re-reads on every review.", mimeType: "text/markdown" },
     async (uri) => ({
-      contents: [{ uri: uri.href, mimeType: "text/markdown", text: store.checklist().map(render).join("\n\n") || "(empty)" }],
+      contents: [{ uri: uri.href, mimeType: "text/markdown", text: store.checklist().map(renderLesson).join("\n\n") || "(empty)" }],
     }),
   );
 

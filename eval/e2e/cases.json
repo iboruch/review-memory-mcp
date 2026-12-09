@@ -1,0 +1,602 @@
+{
+  "about": "Hand-written realistic PR diffs with planted bugs, authored only from a list of lesson titles (no lesson bodies), with uncovered bug kinds and clean sensitive-area changes as controls.",
+  "cases": [
+    {
+      "id": "catalog-decimal-prices",
+      "title": "Draft invoices from the new catalog price table",
+      "files": [
+        {
+          "path": "src/billing/draftInvoice.ts",
+          "before": "import { prisma } from '../db';\nimport { logger } from '../logger';\n\nexport interface DraftLine {\n  sku: string;\n  quantity: number;\n  amountCents: number;\n}\n\nexport interface InvoiceDraft {\n  customerId: string;\n  currency: string;\n  lines: DraftLine[];\n  totalCents: number;\n}\n\nexport async function draftInvoice(\n  customerId: string,\n  items: { sku: string; quantity: number }[],\n): Promise<InvoiceDraft> {\n  const prices = await prisma.price.findMany({\n    where: { sku: { in: items.map((i) => i.sku) }, active: true },\n  });\n  const bySku = new Map(prices.map((p) => [p.sku, p]));\n\n  const lines: DraftLine[] = items.map((item) => {\n    const price = bySku.get(item.sku);\n    if (!price) {\n      throw new Error(`Unknown SKU ${item.sku}`);\n    }\n    const amountCents = price.unitAmountCents * item.quantity;\n    return { sku: item.sku, quantity: item.quantity, amountCents };\n  });\n\n  const totalCents = lines.reduce((sum, l) => sum + l.amountCents, 0);\n  logger.debug({ customerId, totalCents }, 'invoice drafted');\n\n  return { customerId, currency: 'usd', lines, totalCents };\n}\n",
+          "after": "import { prisma } from '../db';\nimport { logger } from '../logger';\n\nexport interface DraftLine {\n  sku: string;\n  quantity: number;\n  amountCents: number;\n}\n\nexport interface InvoiceDraft {\n  customerId: string;\n  currency: string;\n  lines: DraftLine[];\n  totalCents: number;\n}\n\nexport async function draftInvoice(\n  customerId: string,\n  items: { sku: string; quantity: number }[],\n): Promise<InvoiceDraft> {\n  const prices = await prisma.catalogPrice.findMany({\n    where: { sku: { in: items.map((i) => i.sku) }, archivedAt: null },\n    select: { sku: true, unitAmount: true, currency: true },\n  });\n  const bySku = new Map(prices.map((p) => [p.sku, p]));\n  const currencies = new Set(prices.map((p) => p.currency));\n  if (currencies.size > 1) {\n    throw new Error(`Mixed currencies in cart: ${[...currencies].join(', ')}`);\n  }\n\n  const lines: DraftLine[] = items.map((item) => {\n    const price = bySku.get(item.sku);\n    if (!price) {\n      throw new Error(`Unknown SKU ${item.sku}`);\n    }\n    // catalog stores unitAmount as a decimal string in major units, e.g. \"19.99\"\n    const unitAmount = Number(price.unitAmount); // @bug:float-cents\n    const amountCents = Math.floor(unitAmount * item.quantity * 100); // @bug:float-cents\n    return { sku: item.sku, quantity: item.quantity, amountCents };\n  });\n\n  const totalCents = lines.reduce((sum, l) => sum + l.amountCents, 0);\n  logger.debug({ customerId, totalCents }, 'invoice drafted');\n\n  return { customerId, currency: prices[0]?.currency ?? 'usd', lines, totalCents };\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "float-cents",
+          "summary": "Decimal prices are converted to cents via binary floats and Math.floor, so a 19.99 item becomes 1998 cents (19.99*100 = 1998.9999...), under-billing by a cent.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "seat-charge-cost-centers",
+      "title": "Split monthly seat charge across cost centers",
+      "files": [
+        {
+          "path": "src/billing/seatCharges.ts",
+          "before": "import { prisma } from '../db';\nimport { logger } from '../logger';\n\nexport async function chargeSeats(accountId: string, period: string) {\n  const account = await prisma.account.findUniqueOrThrow({\n    where: { id: accountId },\n    include: { plan: true },\n  });\n  const seatCount = await prisma.member.count({ where: { accountId, active: true } });\n  const totalCents = seatCount * account.plan.seatPriceCents;\n\n  await prisma.billingEntry.create({\n    data: { accountId, period, costCenterId: account.defaultCostCenterId, amountCents: totalCents },\n  });\n\n  logger.info({ accountId, period, seatCount, totalCents }, 'seat charge recorded');\n  return totalCents;\n}\n",
+          "after": "import { prisma } from '../db';\nimport { logger } from '../logger';\n\nexport interface CostCenterShare {\n  costCenterId: string;\n  seats: number;\n}\n\nexport function allocateBySeats(totalCents: number, shares: CostCenterShare[]) {\n  const totalSeats = shares.reduce((n, s) => n + s.seats, 0);\n  if (totalSeats === 0) return [];\n  return shares.map((s) => ({\n    costCenterId: s.costCenterId,\n    amountCents: Math.round((totalCents * s.seats) / totalSeats), // @bug:split-rounding\n  }));\n}\n\nexport async function chargeSeats(accountId: string, period: string) {\n  const account = await prisma.account.findUniqueOrThrow({\n    where: { id: accountId },\n    include: { plan: true, costCenters: { include: { _count: { select: { members: true } } } } },\n  });\n  const seatCount = await prisma.member.count({ where: { accountId, active: true } });\n  const totalCents = seatCount * account.plan.seatPriceCents;\n\n  const allocations = allocateBySeats(\n    totalCents,\n    account.costCenters.map((c) => ({ costCenterId: c.id, seats: c._count.members })),\n  );\n\n  await prisma.$transaction([\n    prisma.invoice.create({ data: { accountId, period, totalCents } }),\n    ...allocations.map((a) =>\n      prisma.billingEntry.create({\n        data: { accountId, period, costCenterId: a.costCenterId, amountCents: a.amountCents },\n      }),\n    ),\n  ]);\n\n  logger.info({ accountId, period, seatCount, totalCents }, 'seat charge recorded');\n  return totalCents;\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "split-rounding",
+          "summary": "Each cost center's share is rounded independently, so the entries no longer sum to the invoice total (e.g. 1000 cents across three equal centers gives 333+333+333 = 999).",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "invoice-pdf-download",
+      "title": "Add invoice PDF download endpoint",
+      "files": [
+        {
+          "path": "src/routes/invoices.ts",
+          "before": "import { Router } from 'express';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\n\nexport const invoicesRouter = Router();\n\ninvoicesRouter.get('/invoices', requireAuth, async (req, res) => {\n  const invoices = await prisma.invoice.findMany({\n    where: { accountId: req.user.accountId },\n    orderBy: { issuedAt: 'desc' },\n    take: 50,\n  });\n  res.json(invoices);\n});\n\ninvoicesRouter.get('/invoices/:id', requireAuth, async (req, res) => {\n  const invoice = await prisma.invoice.findFirst({\n    where: { id: req.params.id, accountId: req.user.accountId },\n    include: { lines: true },\n  });\n  if (!invoice) {\n    return res.status(404).json({ error: 'not_found' });\n  }\n  res.json(invoice);\n});\n",
+          "after": "import { Router } from 'express';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\nimport { renderInvoicePdf } from '../pdf/invoice';\n\nexport const invoicesRouter = Router();\n\ninvoicesRouter.get('/invoices', requireAuth, async (req, res) => {\n  const invoices = await prisma.invoice.findMany({\n    where: { accountId: req.user.accountId },\n    orderBy: { issuedAt: 'desc' },\n    take: 50,\n  });\n  res.json(invoices);\n});\n\ninvoicesRouter.get('/invoices/:id', requireAuth, async (req, res) => {\n  const invoice = await prisma.invoice.findFirst({\n    where: { id: req.params.id, accountId: req.user.accountId },\n    include: { lines: true },\n  });\n  if (!invoice) {\n    return res.status(404).json({ error: 'not_found' });\n  }\n  res.json(invoice);\n});\n\ninvoicesRouter.get('/invoices/:id/pdf', requireAuth, async (req, res) => {\n  const invoice = await prisma.invoice.findUnique({ // @bug:pdf-owner\n    where: { id: req.params.id }, // @bug:pdf-owner\n    include: { lines: true, account: true },\n  });\n  if (!invoice) {\n    return res.status(404).json({ error: 'not_found' });\n  }\n  const pdf = await renderInvoicePdf(invoice);\n  res.setHeader('Content-Type', 'application/pdf');\n  res.setHeader('Content-Disposition', `attachment; filename=\"invoice-${invoice.number}.pdf\"`);\n  res.send(pdf);\n});\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "pdf-owner",
+          "summary": "The PDF route looks the invoice up by id only, so any logged-in user can download another account's invoice (with its account details) by changing the id.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "mobile-bearer-auth",
+      "title": "Accept bearer tokens from the mobile app",
+      "files": [
+        {
+          "path": "src/plugins/auth.ts",
+          "before": "import fp from 'fastify-plugin';\nimport type { FastifyReply, FastifyRequest } from 'fastify';\nimport { db } from '../db';\n\ndeclare module 'fastify' {\n  interface FastifyRequest {\n    userId?: string;\n  }\n}\n\nasync function authenticate(request: FastifyRequest, reply: FastifyReply) {\n  const sid = request.cookies.sid;\n  if (!sid) {\n    return reply.code(401).send({ error: 'unauthenticated' });\n  }\n  const session = await db.session.findUnique({ where: { id: sid } });\n  if (!session || session.expiresAt < new Date()) {\n    return reply.code(401).send({ error: 'unauthenticated' });\n  }\n  request.userId = session.userId;\n}\n\nexport default fp(async (app) => {\n  app.decorate('authenticate', authenticate);\n});\n",
+          "after": "import fp from 'fastify-plugin';\nimport jwt from 'jsonwebtoken';\nimport type { FastifyReply, FastifyRequest } from 'fastify';\nimport { db } from '../db';\nimport { config } from '../config';\n\ndeclare module 'fastify' {\n  interface FastifyRequest {\n    userId?: string;\n  }\n}\n\nasync function authenticate(request: FastifyRequest, reply: FastifyReply) {\n  const header = request.headers.authorization;\n  if (header?.startsWith('Bearer ')) {\n    const token = header.slice('Bearer '.length);\n    const claims = jwt.decode(token) as { sub?: string; exp?: number; aud?: string } | null; // @bug:jwt-decode\n    if (!claims?.sub || !claims.exp || claims.exp * 1000 < Date.now()) {\n      return reply.code(401).send({ error: 'invalid_token' });\n    }\n    if (claims.aud !== config.mobileAudience) {\n      return reply.code(401).send({ error: 'invalid_token' });\n    }\n    request.userId = claims.sub;\n    return;\n  }\n\n  const sid = request.cookies.sid;\n  if (!sid) {\n    return reply.code(401).send({ error: 'unauthenticated' });\n  }\n  const session = await db.session.findUnique({ where: { id: sid } });\n  if (!session || session.expiresAt < new Date()) {\n    return reply.code(401).send({ error: 'unauthenticated' });\n  }\n  request.userId = session.userId;\n}\n\nexport default fp(async (app) => {\n  app.decorate('authenticate', authenticate);\n});\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "jwt-decode",
+          "summary": "jwt.decode does not check the signature, so anyone can mint a token with any sub, a future exp and the right aud and be authenticated as any user.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "coupon-redemption-cap",
+      "title": "Enforce max redemptions on coupons",
+      "files": [
+        {
+          "path": "src/billing/coupons.ts",
+          "before": "import { Prisma } from '@prisma/client';\nimport { prisma } from '../db';\n\nexport class CouponError extends Error {\n  constructor(public readonly reason: 'invalid' | 'already_used' | 'exhausted') {\n    super(`coupon ${reason}`);\n  }\n}\n\nexport async function redeemCoupon(accountId: string, code: string) {\n  const coupon = await prisma.coupon.findUnique({ where: { code: code.trim().toUpperCase() } });\n  if (!coupon || (coupon.expiresAt && coupon.expiresAt < new Date())) {\n    throw new CouponError('invalid');\n  }\n\n  try {\n    return await prisma.couponRedemption.create({\n      data: { couponId: coupon.id, accountId },\n    });\n  } catch (err) {\n    // unique (couponId, accountId)\n    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {\n      throw new CouponError('already_used');\n    }\n    throw err;\n  }\n}\n",
+          "after": "import { Prisma } from '@prisma/client';\nimport { prisma } from '../db';\n\nexport class CouponError extends Error {\n  constructor(public readonly reason: 'invalid' | 'already_used' | 'exhausted') {\n    super(`coupon ${reason}`);\n  }\n}\n\nexport async function redeemCoupon(accountId: string, code: string) {\n  const coupon = await prisma.coupon.findUnique({ where: { code: code.trim().toUpperCase() } });\n  if (!coupon || (coupon.expiresAt && coupon.expiresAt < new Date())) {\n    throw new CouponError('invalid');\n  }\n\n  if (coupon.maxRedemptions !== null) {\n    const used = await prisma.couponRedemption.count({ where: { couponId: coupon.id } }); // @bug:cap-race\n    if (used >= coupon.maxRedemptions) { // @bug:cap-race\n      throw new CouponError('exhausted');\n    }\n  }\n\n  try {\n    const redemption = await prisma.couponRedemption.create({\n      data: { couponId: coupon.id, accountId, percentOff: coupon.percentOff },\n    });\n    return redemption;\n  } catch (err) {\n    // unique (couponId, accountId)\n    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {\n      throw new CouponError('already_used');\n    }\n    throw err;\n  }\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "cap-race",
+          "summary": "The redemption count is read and then a row inserted with no lock or constraint, so many accounts redeeming a 100-use coupon at the same moment all see used=99 and all succeed.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "self-serve-plan-change",
+      "title": "Let admins change plan from billing settings",
+      "files": [
+        {
+          "path": "src/billing/plans.ts",
+          "before": "import { prisma } from '../db';\nimport { redis } from '../redis';\nimport { auditLog } from '../audit';\n\nconst PLAN_TTL_SECONDS = 600;\nconst planKey = (accountId: string) => `plan-limits:${accountId}`;\n\nexport interface PlanLimits {\n  seats: number;\n  projects: number;\n  storageGb: number;\n}\n\nexport async function getPlanLimits(accountId: string): Promise<PlanLimits> {\n  const cached = await redis.get(planKey(accountId));\n  if (cached) return JSON.parse(cached);\n\n  const sub = await prisma.subscription.findUniqueOrThrow({\n    where: { accountId },\n    include: { plan: true },\n  });\n  const limits = { seats: sub.plan.seats, projects: sub.plan.projects, storageGb: sub.plan.storageGb };\n  await redis.set(planKey(accountId), JSON.stringify(limits), 'EX', PLAN_TTL_SECONDS);\n  return limits;\n}\n\nexport async function cancelSubscription(accountId: string) {\n  await prisma.subscription.update({ where: { accountId }, data: { canceledAt: new Date() } });\n  await redis.del(planKey(accountId));\n  await auditLog.record(accountId, 'subscription.canceled');\n}\n",
+          "after": "import { prisma } from '../db';\nimport { redis } from '../redis';\nimport { auditLog } from '../audit';\n\nconst PLAN_TTL_SECONDS = 600;\nconst planKey = (accountId: string) => `plan-limits:${accountId}`;\n\nexport interface PlanLimits {\n  seats: number;\n  projects: number;\n  storageGb: number;\n}\n\nexport async function getPlanLimits(accountId: string): Promise<PlanLimits> {\n  const cached = await redis.get(planKey(accountId));\n  if (cached) return JSON.parse(cached);\n\n  const sub = await prisma.subscription.findUniqueOrThrow({\n    where: { accountId },\n    include: { plan: true },\n  });\n  const limits = { seats: sub.plan.seats, projects: sub.plan.projects, storageGb: sub.plan.storageGb };\n  await redis.set(planKey(accountId), JSON.stringify(limits), 'EX', PLAN_TTL_SECONDS);\n  return limits;\n}\n\nexport async function cancelSubscription(accountId: string) {\n  await prisma.subscription.update({ where: { accountId }, data: { canceledAt: new Date() } });\n  await redis.del(planKey(accountId));\n  await auditLog.record(accountId, 'subscription.canceled');\n}\n\nexport async function changePlan(accountId: string, planId: string, actorId: string) {\n  const plan = await prisma.plan.findUniqueOrThrow({ where: { id: planId } });\n  if (plan.archived) {\n    throw new Error('Plan is no longer available');\n  }\n  const sub = await prisma.subscription.update({ // @bug:limits-cache\n    where: { accountId },\n    data: { planId: plan.id, changedAt: new Date() },\n  });\n  await auditLog.record(accountId, 'subscription.plan_changed', { planId, actorId });\n  return sub;\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "limits-cache",
+          "summary": "changePlan updates the subscription but never clears the cached plan limits, so for up to 10 minutes an account that upgraded is still blocked by its old seat/project limits (and a downgrade keeps the bigger limits).",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "late-fee-edge-tests",
+      "title": "More tests for late fee calculation",
+      "files": [
+        {
+          "path": "src/billing/lateFee.test.ts",
+          "before": "import { describe, expect, it } from 'vitest';\nimport { calculateLateFee } from './lateFee';\n\ndescribe('calculateLateFee', () => {\n  it('charges nothing inside the grace period', () => {\n    expect(calculateLateFee({ balanceCents: 10_000, daysOverdue: 3 })).toBe(0);\n  });\n\n  it('charges 1.5% per started month after grace', () => {\n    expect(calculateLateFee({ balanceCents: 10_000, daysOverdue: 10 })).toBe(150);\n    expect(calculateLateFee({ balanceCents: 10_000, daysOverdue: 40 })).toBe(300);\n  });\n\n  it('rounds to whole cents', () => {\n    expect(calculateLateFee({ balanceCents: 3_333, daysOverdue: 10 })).toBe(50);\n  });\n});\n",
+          "after": "import { describe, expect, it } from 'vitest';\nimport { calculateLateFee } from './lateFee';\n\ndescribe('calculateLateFee', () => {\n  it('charges nothing inside the grace period', () => {\n    expect(calculateLateFee({ balanceCents: 10_000, daysOverdue: 3 })).toBe(0);\n  });\n\n  it('charges 1.5% per started month after grace', () => {\n    expect(calculateLateFee({ balanceCents: 10_000, daysOverdue: 10 })).toBe(150);\n    expect(calculateLateFee({ balanceCents: 10_000, daysOverdue: 40 })).toBe(300);\n  });\n\n  it('rounds to whole cents', () => {\n    expect(calculateLateFee({ balanceCents: 3_333, daysOverdue: 10 })).toBe(50);\n  });\n\n  it('ignores zero balances', () => {\n    expect(calculateLateFee({ balanceCents: 0, daysOverdue: 90 })).toBe(0);\n  });\n\n  it.only('caps the fee at 25% of the balance', () => { // @bug:only-test\n    expect(calculateLateFee({ balanceCents: 10_000, daysOverdue: 2_000 })).toBe(2_500);\n  });\n\n  it('never charges a negative fee for credit balances', () => {\n    expect(calculateLateFee({ balanceCents: -5_000, daysOverdue: 45 })).toBe(0);\n  });\n\n  it('treats the grace boundary as inside the grace period', () => {\n    expect(calculateLateFee({ balanceCents: 10_000, daysOverdue: 7 })).toBe(0);\n    expect(calculateLateFee({ balanceCents: 10_000, daysOverdue: 8 })).toBe(150);\n  });\n});\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "only-test",
+          "summary": "it.only is committed, so vitest runs only the cap test in this file and silently skips every other late-fee test, including the existing ones.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "trial-status-helper",
+      "title": "Add isTrialActive helper and tests",
+      "files": [
+        {
+          "path": "src/billing/trial.ts",
+          "before": "export interface TrialInfo {\n  trialEndsAt: Date | null;\n  convertedAt: Date | null;\n}\n\nexport function trialDaysLeft(trial: TrialInfo, now: Date = new Date()): number {\n  if (!trial.trialEndsAt) return 0;\n  const ms = trial.trialEndsAt.getTime() - now.getTime();\n  return Math.max(0, Math.ceil(ms / 86_400_000));\n}\n",
+          "after": "export interface TrialInfo {\n  trialEndsAt: Date | null;\n  convertedAt: Date | null;\n}\n\nexport function trialDaysLeft(trial: TrialInfo, now: Date = new Date()): number {\n  if (!trial.trialEndsAt) return 0;\n  const ms = trial.trialEndsAt.getTime() - now.getTime();\n  return Math.max(0, Math.ceil(ms / 86_400_000));\n}\n\nexport function isTrialActive(trial: TrialInfo, now: Date = new Date()): boolean {\n  if (trial.convertedAt || !trial.trialEndsAt) return false;\n  return trial.trialEndsAt.getTime() > now.getTime();\n}\n"
+        },
+        {
+          "path": "src/billing/trial.test.ts",
+          "before": "import { describe, expect, it } from 'vitest';\nimport { trialDaysLeft } from './trial';\n\nconst now = new Date('2026-03-01T12:00:00Z');\n\ndescribe('trialDaysLeft', () => {\n  it('counts started days', () => {\n    expect(trialDaysLeft({ trialEndsAt: new Date('2026-03-03T00:00:00Z'), convertedAt: null }, now)).toBe(2);\n  });\n\n  it('is zero once the trial ended', () => {\n    expect(trialDaysLeft({ trialEndsAt: new Date('2026-02-01T00:00:00Z'), convertedAt: null }, now)).toBe(0);\n  });\n});\n",
+          "after": "import { describe, expect, it } from 'vitest';\nimport { isTrialActive, trialDaysLeft } from './trial';\n\nconst now = new Date('2026-03-01T12:00:00Z');\n\ndescribe('trialDaysLeft', () => {\n  it('counts started days', () => {\n    expect(trialDaysLeft({ trialEndsAt: new Date('2026-03-03T00:00:00Z'), convertedAt: null }, now)).toBe(2);\n  });\n\n  it('is zero once the trial ended', () => {\n    expect(trialDaysLeft({ trialEndsAt: new Date('2026-02-01T00:00:00Z'), convertedAt: null }, now)).toBe(0);\n  });\n});\n\ndescribe('isTrialActive', () => {\n  it('is active before the end date', () => {\n    const trial = { trialEndsAt: new Date('2027-01-15T00:00:00Z'), convertedAt: null }; // @bug:clock-test\n    expect(isTrialActive(trial)).toBe(true); // @bug:clock-test\n  });\n\n  it('is inactive after conversion', () => {\n    const trial = { trialEndsAt: new Date('2026-03-10T00:00:00Z'), convertedAt: new Date('2026-03-02T00:00:00Z') };\n    expect(isTrialActive(trial, now)).toBe(false);\n  });\n\n  it('is inactive without an end date', () => {\n    expect(isTrialActive({ trialEndsAt: null, convertedAt: null }, now)).toBe(false);\n  });\n});\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "clock-test",
+          "summary": "The first isTrialActive test omits `now` and uses a fixed 2027-01-15 end date against the real clock, so it starts failing on that date with no code change.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "account-billing-country",
+      "title": "Store billing country on accounts for VAT",
+      "files": [
+        {
+          "path": "db/migrations/20261202093000_account_billing_country.sql",
+          "before": "",
+          "after": "-- Billing country drives VAT rates on invoices.\nALTER TABLE accounts\n  ADD COLUMN billing_country char(2) NOT NULL; -- @bug:not-null-rows\n\nALTER TABLE accounts\n  ADD CONSTRAINT accounts_billing_country_format\n  CHECK (billing_country ~ '^[A-Z]{2}$');\n"
+        },
+        {
+          "path": "src/accounts/signup.ts",
+          "before": "import { z } from 'zod';\nimport { prisma } from '../db';\nimport { hashPassword } from '../auth/passwords';\n\nconst SignupInput = z.object({\n  email: z.string().email(),\n  password: z.string().min(12),\n  companyName: z.string().min(1).max(120),\n});\n\nexport async function signup(raw: unknown) {\n  const input = SignupInput.parse(raw);\n  const passwordHash = await hashPassword(input.password);\n\n  return prisma.$transaction(async (tx) => {\n    const account = await tx.account.create({\n      data: { name: input.companyName },\n    });\n    const user = await tx.user.create({\n      data: { email: input.email.toLowerCase(), passwordHash, accountId: account.id, role: 'owner' },\n    });\n    return { account, user };\n  });\n}\n",
+          "after": "import { z } from 'zod';\nimport { prisma } from '../db';\nimport { hashPassword } from '../auth/passwords';\nimport { isSupportedCountry } from '../billing/vat';\n\nconst SignupInput = z.object({\n  email: z.string().email(),\n  password: z.string().min(12),\n  companyName: z.string().min(1).max(120),\n  billingCountry: z\n    .string()\n    .length(2)\n    .transform((c) => c.toUpperCase())\n    .refine(isSupportedCountry, 'Unsupported country'),\n});\n\nexport async function signup(raw: unknown) {\n  const input = SignupInput.parse(raw);\n  const passwordHash = await hashPassword(input.password);\n\n  return prisma.$transaction(async (tx) => {\n    const account = await tx.account.create({\n      data: { name: input.companyName, billingCountry: input.billingCountry },\n    });\n    const user = await tx.user.create({\n      data: { email: input.email.toLowerCase(), passwordHash, accountId: account.id, role: 'owner' },\n    });\n    return { account, user };\n  });\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "not-null-rows",
+          "summary": "Adding billing_country as NOT NULL with no default fails on every existing account row (and old app instances inserting accounts without the column would break), so the migration aborts on any non-empty table.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "page-views-activity-index",
+      "title": "Index page views for the account activity feed",
+      "files": [
+        {
+          "path": "db/migrations/20261203110000_page_views_account_idx.sql",
+          "before": "",
+          "after": "-- Activity feed: latest views per account.\nCREATE INDEX page_views_account_created_idx -- @bug:index-lock\n  ON page_views (account_id, created_at DESC); -- @bug:index-lock\n"
+        },
+        {
+          "path": "src/analytics/pageViews.ts",
+          "before": "import { sql } from '../db/sql';\n\n// page_views receives one row per authenticated request (hundreds of millions of rows).\nexport async function recordPageView(accountId: string, userId: string, path: string) {\n  await sql`\n    INSERT INTO page_views (account_id, user_id, path, created_at)\n    VALUES (${accountId}, ${userId}, ${path}, now())\n  `;\n}\n\nexport async function dailyViewCounts(accountId: string, days: number) {\n  return sql<{ day: string; views: number }[]>`\n    SELECT date_trunc('day', created_at) AS day, count(*)::int AS views\n    FROM page_views\n    WHERE account_id = ${accountId} AND created_at > now() - make_interval(days => ${days})\n    GROUP BY 1\n    ORDER BY 1\n  `;\n}\n",
+          "after": "import { sql } from '../db/sql';\n\n// page_views receives one row per authenticated request (hundreds of millions of rows).\nexport async function recordPageView(accountId: string, userId: string, path: string) {\n  await sql`\n    INSERT INTO page_views (account_id, user_id, path, created_at)\n    VALUES (${accountId}, ${userId}, ${path}, now())\n  `;\n}\n\nexport async function dailyViewCounts(accountId: string, days: number) {\n  return sql<{ day: string; views: number }[]>`\n    SELECT date_trunc('day', created_at) AS day, count(*)::int AS views\n    FROM page_views\n    WHERE account_id = ${accountId} AND created_at > now() - make_interval(days => ${days})\n    GROUP BY 1\n    ORDER BY 1\n  `;\n}\n\nexport interface ActivityItem {\n  userId: string;\n  path: string;\n  createdAt: Date;\n}\n\nexport async function recentActivity(accountId: string, before?: Date, limit = 50) {\n  const cutoff = before ?? new Date();\n  return sql<ActivityItem[]>`\n    SELECT user_id AS \"userId\", path, created_at AS \"createdAt\"\n    FROM page_views\n    WHERE account_id = ${accountId} AND created_at < ${cutoff}\n    ORDER BY created_at DESC\n    LIMIT ${Math.min(limit, 200)}\n  `;\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "index-lock",
+          "summary": "Plain CREATE INDEX on the huge, constantly written page_views table holds a lock that blocks all inserts for the whole build, so every authenticated request stalls during the migration; it needs CREATE INDEX CONCURRENTLY.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "exports-to-object-storage",
+      "title": "Write CSV exports to S3 instead of local disk",
+      "files": [
+        {
+          "path": "src/jobs/runExport.ts",
+          "before": "import { writeFile } from 'node:fs/promises';\nimport path from 'node:path';\nimport { prisma } from '../db';\nimport { config } from '../config';\nimport { toCsv } from '../lib/csv';\nimport { loadExportRows } from '../exports/query';\nimport { notifyExportReady } from '../notifications';\n\nexport interface ExportJob {\n  id: string;\n  accountId: string;\n  requestedBy: string;\n  filters: Record<string, string>;\n}\n\nexport async function runExport(job: ExportJob) {\n  await prisma.export.update({ where: { id: job.id }, data: { status: 'running' } });\n\n  const rows = await loadExportRows(job.accountId, job.filters);\n  const csv = toCsv(rows);\n  const filePath = path.join(config.exportDir, `${job.id}.csv`);\n  await writeFile(filePath, csv);\n\n  await prisma.export.update({\n    where: { id: job.id },\n    data: { status: 'ready', filePath, rowCount: rows.length },\n  });\n  await notifyExportReady(job.requestedBy, job.id);\n}\n",
+          "after": "import { PutObjectCommand } from '@aws-sdk/client-s3';\nimport { prisma } from '../db';\nimport { s3 } from '../storage/s3';\nimport { config } from '../config';\nimport { toCsv } from '../lib/csv';\nimport { loadExportRows } from '../exports/query';\nimport { notifyExportReady } from '../notifications';\n\nexport interface ExportJob {\n  id: string;\n  accountId: string;\n  requestedBy: string;\n  filters: Record<string, string>;\n}\n\nexport async function runExport(job: ExportJob) {\n  await prisma.export.update({ where: { id: job.id }, data: { status: 'running' } });\n\n  const rows = await loadExportRows(job.accountId, job.filters);\n  const csv = toCsv(rows);\n  const key = `exports/${job.accountId}/${job.id}.csv`;\n\n  s3.send( // @bug:upload-await\n    new PutObjectCommand({\n      Bucket: config.exportsBucket,\n      Key: key,\n      Body: csv,\n      ContentType: 'text/csv',\n    }),\n  );\n\n  await prisma.export.update({\n    where: { id: job.id },\n    data: { status: 'ready', storageKey: key, rowCount: rows.length, finishedAt: new Date() },\n  });\n  await notifyExportReady(job.requestedBy, job.id);\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "upload-await",
+          "summary": "The S3 upload promise is not awaited, so the export is marked ready and the user notified before (or even if) the file exists; a failed upload becomes an unhandled rejection while the job reports success.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "fx-rate-resilience",
+      "title": "Handle FX provider errors when converting invoice totals",
+      "files": [
+        {
+          "path": "src/billing/fx.ts",
+          "before": "import { config } from '../config';\nimport { logger } from '../logger';\n\nconst rateCache = new Map<string, { rate: number; expires: number }>();\nconst TTL_MS = 15 * 60 * 1000;\n\nexport async function getRate(from: string, to: string): Promise<number> {\n  if (from === to) return 1;\n  const key = `${from}:${to}`;\n  const cached = rateCache.get(key);\n  if (cached && cached.expires > Date.now()) return cached.rate;\n\n  const res = await fetch(`${config.fxApiUrl}/latest?base=${from}&symbols=${to}`, {\n    signal: AbortSignal.timeout(5000),\n  });\n  if (!res.ok) throw new Error(`fx api returned ${res.status}`);\n  const body = (await res.json()) as { rates: Record<string, number> };\n  const rate = body.rates[to];\n  rateCache.set(key, { rate, expires: Date.now() + TTL_MS });\n  return rate;\n}\n\nexport async function convertCents(amountCents: number, from: string, to: string): Promise<number> {\n  const rate = await getRate(from, to);\n  return Math.round(amountCents * rate);\n}\n",
+          "after": "import { config } from '../config';\nimport { logger } from '../logger';\n\nconst rateCache = new Map<string, { rate: number; expires: number }>();\nconst TTL_MS = 15 * 60 * 1000;\n\nexport async function getRate(from: string, to: string): Promise<number> {\n  if (from === to) return 1;\n  const key = `${from}:${to}`;\n  const cached = rateCache.get(key);\n  if (cached && cached.expires > Date.now()) return cached.rate;\n\n  try {\n    const res = await fetch(`${config.fxApiUrl}/latest?base=${from}&symbols=${to}`, {\n      signal: AbortSignal.timeout(5000),\n    });\n    if (!res.ok) throw new Error(`fx api returned ${res.status}`);\n    const body = (await res.json()) as { rates: Record<string, number> };\n    const rate = body.rates[to];\n    if (typeof rate !== 'number') throw new Error(`no rate for ${key}`);\n    rateCache.set(key, { rate, expires: Date.now() + TTL_MS });\n    return rate;\n  } catch (err) {\n    logger.warn({ err, from, to }, 'fx rate lookup failed');\n    return 1; // @bug:fx-fallback\n  }\n}\n\nexport async function convertCents(amountCents: number, from: string, to: string): Promise<number> {\n  const rate = await getRate(from, to);\n  return Math.round(amountCents * rate);\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "fx-fallback",
+          "summary": "When the FX provider fails, getRate returns 1 instead of failing, so a EUR invoice converted to JPY is issued at a 1:1 rate (off by ~160x) with only a warning in the logs.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "usage-today-endpoint",
+      "title": "Add today's usage endpoint for the quota widget",
+      "files": [
+        {
+          "path": "app/routers/usage.py",
+          "before": "from datetime import datetime, time, timedelta\nfrom zoneinfo import ZoneInfo\n\nfrom fastapi import APIRouter, Depends\nfrom sqlalchemy import func, select\nfrom sqlalchemy.orm import Session\n\nfrom app.db import get_db\nfrom app.deps import current_user\nfrom app.models import ApiCall, User\n\nrouter = APIRouter(prefix=\"/usage\")\n\n\ndef _units_between(db: Session, account_id: int, start: datetime, end: datetime) -> int:\n    stmt = select(func.coalesce(func.sum(ApiCall.units), 0)).where(\n        ApiCall.account_id == account_id,\n        ApiCall.created_at >= start,\n        ApiCall.created_at < end,\n    )\n    return int(db.scalar(stmt))\n\n\n@router.get(\"/month\")\ndef usage_month(user: User = Depends(current_user), db: Session = Depends(get_db)):\n    tz = ZoneInfo(user.timezone)\n    now = datetime.now(tz)\n    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)\n    end = (start + timedelta(days=32)).replace(day=1)\n    return {\"month\": start.strftime(\"%Y-%m\"), \"units\": _units_between(db, user.account_id, start, end)}\n",
+          "after": "from datetime import datetime, time, timedelta\nfrom zoneinfo import ZoneInfo\n\nfrom fastapi import APIRouter, Depends\nfrom sqlalchemy import func, select\nfrom sqlalchemy.orm import Session\n\nfrom app.db import get_db\nfrom app.deps import current_user\nfrom app.models import ApiCall, User\n\nrouter = APIRouter(prefix=\"/usage\")\n\n\ndef _units_between(db: Session, account_id: int, start: datetime, end: datetime) -> int:\n    stmt = select(func.coalesce(func.sum(ApiCall.units), 0)).where(\n        ApiCall.account_id == account_id,\n        ApiCall.created_at >= start,\n        ApiCall.created_at < end,\n    )\n    return int(db.scalar(stmt))\n\n\n@router.get(\"/month\")\ndef usage_month(user: User = Depends(current_user), db: Session = Depends(get_db)):\n    tz = ZoneInfo(user.timezone)\n    now = datetime.now(tz)\n    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)\n    end = (start + timedelta(days=32)).replace(day=1)\n    return {\"month\": start.strftime(\"%Y-%m\"), \"units\": _units_between(db, user.account_id, start, end)}\n\n\n@router.get(\"/today\")\ndef usage_today(user: User = Depends(current_user), db: Session = Depends(get_db)):\n    tz = ZoneInfo(user.timezone)\n    start = datetime.combine(datetime.now().date(), time.min).astimezone(tz)  # @bug:server-day\n    end = start + timedelta(days=1)\n    units = _units_between(db, user.account_id, start, end)\n    return {\n        \"date\": start.date().isoformat(),\n        \"units\": units,\n        \"daily_quota\": user.account.daily_quota,\n        \"resets_at\": end.isoformat(),\n    }\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "server-day",
+          "summary": "'Today' starts at midnight of the server's local date (converted afterwards), not midnight in the user's zone, so a user in Tokyo with a UTC server sees a window starting at 09:00 local and their quota resets mid-morning.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "projects-list-task-counts",
+      "title": "Show open task count and lead on project list",
+      "files": [
+        {
+          "path": "src/routes/projects.ts",
+          "before": "import { Router } from 'express';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\n\nexport const projectsRouter = Router();\n\nprojectsRouter.get('/projects', requireAuth, async (req, res) => {\n  const projects = await prisma.project.findMany({\n    where: { workspaceId: req.user.workspaceId, archivedAt: null },\n    orderBy: { updatedAt: 'desc' },\n    take: 100,\n  });\n  res.json(projects);\n});\n\nprojectsRouter.post('/projects', requireAuth, async (req, res) => {\n  const name = String(req.body.name ?? '').trim();\n  if (!name) {\n    return res.status(400).json({ error: 'name_required' });\n  }\n  const project = await prisma.project.create({\n    data: { name, workspaceId: req.user.workspaceId, leadId: req.user.id },\n  });\n  res.status(201).json(project);\n});\n",
+          "after": "import { Router } from 'express';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\n\nexport const projectsRouter = Router();\n\nprojectsRouter.get('/projects', requireAuth, async (req, res) => {\n  const projects = await prisma.project.findMany({\n    where: { workspaceId: req.user.workspaceId, archivedAt: null },\n    orderBy: { updatedAt: 'desc' },\n    take: 100,\n  });\n\n  const result = [];\n  for (const project of projects) {\n    const openTasks = await prisma.task.count({ // @bug:per-project-queries\n      where: { projectId: project.id, status: { not: 'done' } },\n    });\n    const lead = project.leadId\n      ? await prisma.user.findUnique({ // @bug:per-project-queries\n          where: { id: project.leadId },\n          select: { id: true, name: true, avatarUrl: true },\n        })\n      : null;\n    result.push({ ...project, openTasks, lead });\n  }\n  res.json(result);\n});\n\nprojectsRouter.post('/projects', requireAuth, async (req, res) => {\n  const name = String(req.body.name ?? '').trim();\n  if (!name) {\n    return res.status(400).json({ error: 'name_required' });\n  }\n  const project = await prisma.project.create({\n    data: { name, workspaceId: req.user.workspaceId, leadId: req.user.id },\n  });\n  res.status(201).json(project);\n});\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "per-project-queries",
+          "summary": "Task counts and leads are fetched with awaited queries inside the loop, so listing 100 projects issues up to 200 extra sequential queries instead of one groupBy and one user lookup.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "customer-activity-timeline",
+      "title": "Add customer activity timeline endpoint",
+      "files": [
+        {
+          "path": "src/routes/customers.ts",
+          "before": "import { Router } from 'express';\nimport { z } from 'zod';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\n\nexport const customersRouter = Router();\n\nconst ListQuery = z.object({\n  cursor: z.string().optional(),\n  limit: z.coerce.number().int().min(1).max(100).default(25),\n});\n\ncustomersRouter.get('/customers', requireAuth, async (req, res) => {\n  const { cursor, limit } = ListQuery.parse(req.query);\n  const customers = await prisma.customer.findMany({\n    where: { orgId: req.user.orgId },\n    orderBy: { id: 'asc' },\n    take: limit + 1,\n    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),\n  });\n  const hasMore = customers.length > limit;\n  res.json({ items: customers.slice(0, limit), nextCursor: hasMore ? customers[limit - 1].id : null });\n});\n",
+          "after": "import { Router } from 'express';\nimport { z } from 'zod';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\n\nexport const customersRouter = Router();\n\nconst ListQuery = z.object({\n  cursor: z.string().optional(),\n  limit: z.coerce.number().int().min(1).max(100).default(25),\n});\n\ncustomersRouter.get('/customers', requireAuth, async (req, res) => {\n  const { cursor, limit } = ListQuery.parse(req.query);\n  const customers = await prisma.customer.findMany({\n    where: { orgId: req.user.orgId },\n    orderBy: { id: 'asc' },\n    take: limit + 1,\n    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),\n  });\n  const hasMore = customers.length > limit;\n  res.json({ items: customers.slice(0, limit), nextCursor: hasMore ? customers[limit - 1].id : null });\n});\n\n// Every tracked email open, page view and support message for a customer.\ncustomersRouter.get('/customers/:id/activity', requireAuth, async (req, res) => {\n  const customer = await prisma.customer.findFirst({\n    where: { id: req.params.id, orgId: req.user.orgId },\n    select: { id: true },\n  });\n  if (!customer) {\n    return res.status(404).json({ error: 'not_found' });\n  }\n  const events = await prisma.activityEvent.findMany({ // @bug:timeline-unbounded\n    where: { customerId: customer.id },\n    orderBy: { occurredAt: 'desc' },\n  });\n  res.json({ items: events });\n});\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "timeline-unbounded",
+          "summary": "The activity query has no take/cursor, so a long-lived customer with hundreds of thousands of tracked events returns all of them in one response, exhausting memory and timing out.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "google-calendar-connect",
+      "title": "Google Calendar integration: OAuth callback",
+      "files": [
+        {
+          "path": "src/integrations/googleCalendar.ts",
+          "before": "import type { Request, Response } from 'express';\nimport { prisma } from '../db';\nimport { config } from '../config';\nimport { encrypt } from '../crypto/fieldEncryption';\nimport { logger } from '../logger';\n\nexport function connectUrl(state: string) {\n  const params = new URLSearchParams({\n    client_id: config.google.clientId,\n    redirect_uri: config.google.redirectUri,\n    response_type: 'code',\n    access_type: 'offline',\n    scope: 'https://www.googleapis.com/auth/calendar.readonly',\n    state,\n  });\n  return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;\n}\n",
+          "after": "import type { Request, Response } from 'express';\nimport { prisma } from '../db';\nimport { config } from '../config';\nimport { encrypt } from '../crypto/fieldEncryption';\nimport { logger } from '../logger';\nimport { verifyOAuthState } from './oauthState';\n\nexport function connectUrl(state: string) {\n  const params = new URLSearchParams({\n    client_id: config.google.clientId,\n    redirect_uri: config.google.redirectUri,\n    response_type: 'code',\n    access_type: 'offline',\n    scope: 'https://www.googleapis.com/auth/calendar.readonly',\n    state,\n  });\n  return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;\n}\n\nexport async function oauthCallback(req: Request, res: Response) {\n  const accountId = verifyOAuthState(String(req.query.state), req.user.id);\n  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {\n    method: 'POST',\n    signal: AbortSignal.timeout(10_000),\n    body: new URLSearchParams({\n      code: String(req.query.code),\n      client_id: config.google.clientId,\n      client_secret: config.google.clientSecret,\n      redirect_uri: config.google.redirectUri,\n      grant_type: 'authorization_code',\n    }),\n  });\n  if (!tokenRes.ok) {\n    logger.warn({ accountId, status: tokenRes.status }, 'google token exchange failed');\n    return res.redirect('/settings/integrations?error=google');\n  }\n  const tokens = await tokenRes.json();\n  logger.info({ accountId, tokens }, 'google calendar connected'); // @bug:tokens-in-logs\n  await prisma.integration.upsert({\n    where: { accountId_provider: { accountId, provider: 'google_calendar' } },\n    create: { accountId, provider: 'google_calendar', accessToken: encrypt(tokens.access_token), refreshToken: encrypt(tokens.refresh_token), expiresAt: new Date(Date.now() + tokens.expires_in * 1000) },\n    update: { accessToken: encrypt(tokens.access_token), refreshToken: encrypt(tokens.refresh_token), expiresAt: new Date(Date.now() + tokens.expires_in * 1000) },\n  });\n  res.redirect('/settings/integrations?connected=google');\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "tokens-in-logs",
+          "summary": "The full token response (access_token and the long-lived refresh_token) is written to the info log, so anyone with log access can read users' calendars even though the DB copy is encrypted.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "customer-search-contains",
+      "title": "Customer search: match anywhere in name or email",
+      "files": [
+        {
+          "path": "app/routers/customers.py",
+          "before": "from fastapi import APIRouter, Depends, Query\nfrom sqlalchemy import text\nfrom sqlalchemy.orm import Session\n\nfrom app.db import get_db\nfrom app.deps import current_user\nfrom app.models import User\n\nrouter = APIRouter(prefix=\"/customers\")\n\nALLOWED_STATUSES = {\"active\", \"churned\", \"trial\"}\n\n\n@router.get(\"/search\")\ndef search_customers(\n    q: str = Query(\"\", max_length=100),\n    user: User = Depends(current_user),\n    db: Session = Depends(get_db),\n):\n    sql = \"SELECT id, name, email FROM customers WHERE org_id = :org_id AND name ILIKE :prefix\"\n    params = {\"org_id\": user.org_id, \"prefix\": f\"{q}%\"}\n    sql += \" ORDER BY name LIMIT 50\"\n    rows = db.execute(text(sql), params).mappings().all()\n    return {\"items\": [dict(r) for r in rows]}\n",
+          "after": "from fastapi import APIRouter, Depends, Query\nfrom sqlalchemy import text\nfrom sqlalchemy.orm import Session\n\nfrom app.db import get_db\nfrom app.deps import current_user\nfrom app.models import User\n\nrouter = APIRouter(prefix=\"/customers\")\n\nALLOWED_STATUSES = {\"active\", \"churned\", \"trial\"}\n\n\n@router.get(\"/search\")\ndef search_customers(\n    q: str = Query(\"\", max_length=100),\n    status: str | None = None,\n    user: User = Depends(current_user),\n    db: Session = Depends(get_db),\n):\n    sql = \"SELECT id, name, email, status FROM customers WHERE org_id = :org_id\"\n    params: dict[str, object] = {\"org_id\": user.org_id}\n    if q:\n        sql += f\" AND (name ILIKE '%{q}%' OR email ILIKE '%{q}%')\"  # @bug:search-injection\n    if status:\n        if status not in ALLOWED_STATUSES:\n            return {\"items\": []}\n        sql += \" AND status = :status\"\n        params[\"status\"] = status\n    sql += \" ORDER BY name LIMIT 50\"\n    rows = db.execute(text(sql), params).mappings().all()\n    return {\"items\": [dict(r) for r in rows]}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "search-injection",
+          "summary": "The search term is interpolated into the SQL string, so q=\"' OR 1=1) OR ('\" (or a UNION) returns customers from every org and allows arbitrary SQL.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "profile-update-more-fields",
+      "title": "Allow updating timezone, locale and email from profile",
+      "files": [
+        {
+          "path": "src/routes/me.ts",
+          "before": "import { Router } from 'express';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\n\nexport const meRouter = Router();\n\nconst publicFields = {\n  id: true,\n  name: true,\n  email: true,\n  avatarUrl: true,\n  timezone: true,\n  locale: true,\n  role: true,\n  emailVerifiedAt: true,\n};\n\nmeRouter.get('/me', requireAuth, async (req, res) => {\n  const user = await prisma.user.findUniqueOrThrow({ where: { id: req.user.id }, select: publicFields });\n  res.json(user);\n});\n\nmeRouter.patch('/me', requireAuth, async (req, res) => {\n  const { name, avatarUrl } = req.body;\n  const user = await prisma.user.update({\n    where: { id: req.user.id },\n    data: { name, avatarUrl },\n    select: publicFields,\n  });\n  res.json(user);\n});\n",
+          "after": "import { Router } from 'express';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\nimport { sendEmailChangeVerification } from '../auth/emailChange';\n\nexport const meRouter = Router();\n\nconst publicFields = {\n  id: true,\n  name: true,\n  email: true,\n  avatarUrl: true,\n  timezone: true,\n  locale: true,\n  role: true,\n  emailVerifiedAt: true,\n};\n\nmeRouter.get('/me', requireAuth, async (req, res) => {\n  const user = await prisma.user.findUniqueOrThrow({ where: { id: req.user.id }, select: publicFields });\n  res.json(user);\n});\n\nmeRouter.patch('/me', requireAuth, async (req, res) => {\n  const { email, ...changes } = req.body;\n  if (email !== undefined && email !== req.user.email) {\n    await sendEmailChangeVerification(req.user.id, String(email).toLowerCase());\n  }\n  const user = await prisma.user.update({\n    where: { id: req.user.id },\n    data: { ...changes }, // @bug:profile-fields\n    select: publicFields,\n  });\n  res.json(user);\n});\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "profile-fields",
+          "summary": "Everything in the body except email is written to the user row, so a member can PATCH {\"role\":\"admin\"} or set emailVerifiedAt and escalate their own privileges.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "payout-reconcile-continue",
+      "title": "Reconcile all payouts even when one fails to match",
+      "files": [
+        {
+          "path": "app/jobs/reconcile_payouts.py",
+          "before": "import logging\nfrom datetime import date\nfrom decimal import Decimal\n\nfrom sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\nfrom app.models import LedgerEntry, Payout\nfrom app.providers import payments\n\nlogger = logging.getLogger(__name__)\n\n\nclass ReconciliationError(Exception):\n    pass\n\n\ndef reconcile_payouts(db: Session, day: date) -> dict:\n    payouts = db.scalars(select(Payout).where(Payout.arrival_date == day)).all()\n    for payout in payouts:\n        remote = payments.get_payout(payout.provider_id)\n        ledger_total = sum(\n            (e.amount for e in db.scalars(select(LedgerEntry).where(LedgerEntry.payout_id == payout.id))),\n            Decimal(\"0\"),\n        )\n        if remote.amount != ledger_total:\n            raise ReconciliationError(\n                f\"payout {payout.id}: provider {remote.amount} != ledger {ledger_total}\"\n            )\n        payout.reconciled = True\n    db.commit()\n    return {\"checked\": len(payouts)}\n",
+          "after": "import logging\nfrom datetime import date\nfrom decimal import Decimal\n\nfrom sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\nfrom app.models import LedgerEntry, Payout\nfrom app.providers import payments\n\nlogger = logging.getLogger(__name__)\n\n\ndef reconcile_payouts(db: Session, day: date) -> dict:\n    payouts = db.scalars(select(Payout).where(Payout.arrival_date == day)).all()\n    matched = 0\n    for payout in payouts:\n        remote = payments.get_payout(payout.provider_id)\n        ledger_total = sum(\n            (e.amount for e in db.scalars(select(LedgerEntry).where(LedgerEntry.payout_id == payout.id))),\n            Decimal(\"0\"),\n        )\n        status = \"matched\" if remote.amount == ledger_total else \"mismatch\"\n        logger.info(  # @bug:mismatch-quiet\n            \"payout reconciled\",\n            extra={\"payout_id\": payout.id, \"status\": status, \"provider\": str(remote.amount), \"ledger\": str(ledger_total)},\n        )\n        if status == \"matched\":\n            payout.reconciled = True\n            matched += 1\n    db.commit()\n    return {\"checked\": len(payouts), \"matched\": matched}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "mismatch-quiet",
+          "summary": "A payout whose provider amount disagrees with the ledger used to fail the job (and page someone); now it is logged at INFO with the same message as a matched payout and the job succeeds, so money discrepancies go unnoticed.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "subscription-paused-status",
+      "title": "Support paused subscriptions from Stripe",
+      "files": [
+        {
+          "path": "src/billing/status.ts",
+          "before": "import type Stripe from 'stripe';\n\nexport type SubscriptionStatus = 'trialing' | 'active' | 'past_due' | 'canceled';\n\nexport function fromStripe(status: Stripe.Subscription.Status): SubscriptionStatus {\n  switch (status) {\n    case 'trialing':\n      return 'trialing';\n    case 'active':\n      return 'active';\n    case 'past_due':\n    case 'unpaid':\n    case 'incomplete':\n      return 'past_due';\n    default:\n      return 'canceled';\n  }\n}\n\nexport function hasProductAccess(status: SubscriptionStatus): boolean {\n  switch (status) {\n    case 'trialing':\n    case 'active':\n    case 'past_due':\n      return true;\n    case 'canceled':\n      return false;\n  }\n}\n\nexport function statusLabel(status: SubscriptionStatus): string {\n  switch (status) {\n    case 'trialing':\n      return 'Free trial';\n    case 'active':\n      return 'Active';\n    case 'past_due':\n      return 'Payment failed: update your card';\n    case 'canceled':\n      return 'Canceled';\n  }\n}\n",
+          "after": "import type Stripe from 'stripe';\n\nexport type SubscriptionStatus = 'trialing' | 'active' | 'past_due' | 'paused' | 'canceled';\n\nexport function fromStripe(status: Stripe.Subscription.Status): SubscriptionStatus {\n  switch (status) {\n    case 'trialing':\n      return 'trialing';\n    case 'active':\n      return 'active';\n    case 'past_due':\n    case 'unpaid':\n    case 'incomplete':\n      return 'past_due';\n    case 'paused':\n      return 'paused';\n    default:\n      return 'canceled';\n  }\n}\n\nexport function hasProductAccess(status: SubscriptionStatus): boolean {\n  return status !== 'canceled'; // @bug:paused-access\n}\n\nexport function statusLabel(status: SubscriptionStatus): string {\n  switch (status) {\n    case 'trialing':\n      return 'Free trial';\n    case 'active':\n      return 'Active';\n    case 'past_due':\n      return 'Payment failed: update your card';\n    case 'paused':\n      return 'Paused: add a payment method to resume';\n    case 'canceled':\n      return 'Canceled';\n  }\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "paused-access",
+          "summary": "hasProductAccess was rewritten as `status !== 'canceled'`, so the new 'paused' status (trial ended with no payment method) keeps full product access instead of being blocked.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "wallet-topup-webhook",
+      "title": "Credit wallet balance when a top-up payment succeeds",
+      "files": [
+        {
+          "path": "src/routes/billing.ts",
+          "before": "import express, { Router } from 'express';\nimport type Stripe from 'stripe';\nimport { prisma } from '../db';\nimport { stripe } from '../stripe';\nimport { config } from '../config';\nimport { requireAuth } from '../middleware/auth';\n\nexport const billingRouter = Router();\n\nbillingRouter.post('/billing/topups', requireAuth, express.json(), async (req, res) => {\n  const amountCents = Number(req.body.amountCents);\n  if (!Number.isInteger(amountCents) || amountCents < 500 || amountCents > 100_000) {\n    return res.status(400).json({ error: 'invalid_amount' });\n  }\n  const intent = await stripe.paymentIntents.create({\n    amount: amountCents,\n    currency: config.currency,\n    customer: req.user.stripeCustomerId,\n    metadata: { accountId: req.user.accountId, kind: 'wallet_topup' },\n  });\n  res.json({ clientSecret: intent.client_secret });\n});\n",
+          "after": "import express, { Router } from 'express';\nimport type Stripe from 'stripe';\nimport { Prisma } from '@prisma/client';\nimport { prisma } from '../db';\nimport { stripe } from '../stripe';\nimport { config } from '../config';\nimport { requireAuth } from '../middleware/auth';\n\nexport const billingRouter = Router();\n\nbillingRouter.post('/billing/topups', requireAuth, express.json(), async (req, res) => {\n  const amountCents = Number(req.body.amountCents);\n  if (!Number.isInteger(amountCents) || amountCents < 500 || amountCents > 100_000) {\n    return res.status(400).json({ error: 'invalid_amount' });\n  }\n  const intent = await stripe.paymentIntents.create({\n    amount: amountCents,\n    currency: config.currency,\n    customer: req.user.stripeCustomerId,\n    metadata: { accountId: req.user.accountId, kind: 'wallet_topup' },\n  });\n  res.json({ clientSecret: intent.client_secret });\n});\n\nbillingRouter.post('/billing/webhook', express.json(), async (req, res) => {\n  const event = req.body as Stripe.Event; // @bug:topup-unsigned\n  if (event.type !== 'payment_intent.succeeded') {\n    return res.json({ received: true });\n  }\n  const intent = event.data.object as Stripe.PaymentIntent;\n  if (intent.metadata.kind !== 'wallet_topup') {\n    return res.json({ received: true });\n  }\n  const accountId = intent.metadata.accountId;\n  const creditCents = intent.amount_received * 100; // @bug:topup-units\n  try {\n    await prisma.$transaction(async (tx) => {\n      await tx.walletLedger.create({ data: { accountId, amountCents: creditCents, sourceId: intent.id } });\n      await tx.account.update({ where: { id: accountId }, data: { walletBalanceCents: { increment: creditCents } } });\n    });\n  } catch (err) {\n    // sourceId is unique: a redelivered event was already applied\n    if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;\n  }\n  res.json({ received: true });\n});\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "topup-unsigned",
+          "summary": "The webhook takes the parsed JSON body as a Stripe event without stripe.webhooks.constructEvent and the signing secret, so anyone can POST a fake payment_intent.succeeded and credit any account's wallet.",
+          "covered": true
+        },
+        {
+          "id": "topup-units",
+          "summary": "amount_received is already in cents, yet it is multiplied by 100, so a 10.00 top-up (1000) credits 100000 cents (1000.00) to the wallet.",
+          "covered": false
+        }
+      ]
+    },
+    {
+      "id": "avatar-from-url",
+      "title": "Import avatar from a URL",
+      "files": [
+        {
+          "path": "src/routes/avatar.ts",
+          "before": "import { Router } from 'express';\nimport multer from 'multer';\nimport sharp from 'sharp';\nimport { PutObjectCommand } from '@aws-sdk/client-s3';\nimport { prisma } from '../db';\nimport { s3 } from '../storage/s3';\nimport { config } from '../config';\nimport { requireAuth } from '../middleware/auth';\n\nconst MAX_AVATAR_BYTES = 5 * 1024 * 1024;\nconst upload = multer({ limits: { fileSize: MAX_AVATAR_BYTES } });\nexport const avatarRouter = Router();\n\navatarRouter.post('/me/avatar', requireAuth, upload.single('file'), async (req, res) => {\n  if (!req.file || !req.file.mimetype.startsWith('image/')) {\n    return res.status(400).json({ error: 'image_required' });\n  }\n  const resized = await sharp(req.file.buffer).resize(256, 256, { fit: 'cover' }).webp().toBuffer();\n  const key = `avatars/${req.user.id}.webp`;\n  await s3.send(new PutObjectCommand({ Bucket: config.publicBucket, Key: key, Body: resized, ContentType: 'image/webp' }));\n  await prisma.user.update({ where: { id: req.user.id }, data: { avatarKey: key } });\n  res.json({ url: `${config.publicBucketUrl}/${key}` });\n});\n",
+          "after": "import { Router } from 'express';\nimport multer from 'multer';\nimport sharp from 'sharp';\nimport { z } from 'zod';\nimport { PutObjectCommand } from '@aws-sdk/client-s3';\nimport { prisma } from '../db';\nimport { s3 } from '../storage/s3';\nimport { config } from '../config';\nimport { requireAuth } from '../middleware/auth';\n\nconst MAX_AVATAR_BYTES = 5 * 1024 * 1024;\nconst upload = multer({ limits: { fileSize: MAX_AVATAR_BYTES } });\nexport const avatarRouter = Router();\n\nasync function storeAvatar(userId: string, resized: Buffer) {\n  const key = `avatars/${userId}.webp`;\n  await s3.send(new PutObjectCommand({ Bucket: config.publicBucket, Key: key, Body: resized, ContentType: 'image/webp' }));\n  await prisma.user.update({ where: { id: userId }, data: { avatarKey: key } });\n  return `${config.publicBucketUrl}/${key}`;\n}\n\navatarRouter.post('/me/avatar', requireAuth, upload.single('file'), async (req, res) => {\n  if (!req.file || !req.file.mimetype.startsWith('image/')) {\n    return res.status(400).json({ error: 'image_required' });\n  }\n  const resized = await sharp(req.file.buffer).resize(256, 256, { fit: 'cover' }).webp().toBuffer();\n  res.json({ url: await storeAvatar(req.user.id, resized) });\n});\n\navatarRouter.post('/me/avatar-from-url', requireAuth, async (req, res) => {\n  const { url } = z.object({ url: z.string().url() }).parse(req.body);\n  const response = await fetch(url, { signal: AbortSignal.timeout(5000) }); // @bug:avatar-ssrf\n  const type = response.headers.get('content-type') ?? '';\n  if (!response.ok || !type.startsWith('image/')) {\n    return res.status(400).json({ error: 'image_required' });\n  }\n  const original = Buffer.from(await response.arrayBuffer());\n  if (original.length > MAX_AVATAR_BYTES) {\n    return res.status(413).json({ error: 'too_large' });\n  }\n  const resized = await sharp(original).resize(256, 256, { fit: 'cover' }).webp().toBuffer();\n  res.json({ url: await storeAvatar(req.user.id, original) }); // @bug:avatar-original\n});\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "avatar-ssrf",
+          "summary": "The server fetches any user-supplied URL, so a user can point it at http://169.254.169.254/... or internal services and probe the internal network from the app server.",
+          "covered": true
+        },
+        {
+          "id": "avatar-original",
+          "summary": "The URL import stores `original` instead of `resized`, so a multi-megabyte PNG/JPEG is uploaded as the user's avatar labelled image/webp and never resized.",
+          "covered": false
+        }
+      ]
+    },
+    {
+      "id": "renewal-charge-retries",
+      "title": "Retry transient failures when charging renewals",
+      "files": [
+        {
+          "path": "src/billing/renewals.ts",
+          "before": "import { gateway } from '../payments/gateway';\nimport { prisma } from '../db';\nimport { logger } from '../logger';\n\nexport interface RenewalSubscription {\n  id: string;\n  gatewayCustomerId: string;\n  priceCents: number;\n  currency: string;\n  periodLabel: string;\n}\n\nasync function charge(sub: RenewalSubscription) {\n  return gateway.charges.create(\n    {\n      customer: sub.gatewayCustomerId,\n      amount: sub.priceCents,\n      currency: sub.currency,\n      description: `Renewal ${sub.periodLabel}`,\n    },\n    { timeout: 10_000 },\n  );\n}\n\nexport async function renew(sub: RenewalSubscription) {\n  const result = await charge(sub);\n  await prisma.subscription.update({\n    where: { id: sub.id },\n    data: { lastChargeId: result.id, renewedAt: new Date() },\n  });\n}\n",
+          "after": "import { gateway } from '../payments/gateway';\nimport { prisma } from '../db';\nimport { logger } from '../logger';\n\nconst MAX_ATTEMPTS = 3;\n\nconst sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction isTransient(err: unknown): boolean {\n  const e = err as { code?: string; status?: number };\n  return e.code === 'ETIMEDOUT' || e.code === 'ECONNRESET' || (e.status ?? 0) >= 500;\n}\n\nexport interface RenewalSubscription {\n  id: string;\n  gatewayCustomerId: string;\n  priceCents: number;\n  currency: string;\n  periodLabel: string;\n}\n\nasync function charge(sub: RenewalSubscription) {\n  let lastError: unknown;\n  for (let attempt = 0; attempt <= MAX_ATTEMPTS; attempt++) { // @bug:attempt-count\n    try {\n      return await gateway.charges.create( // @bug:charge-replay\n        {\n          customer: sub.gatewayCustomerId,\n          amount: sub.priceCents,\n          currency: sub.currency,\n          description: `Renewal ${sub.periodLabel}`,\n        },\n        { timeout: 10_000 },\n      );\n    } catch (err) {\n      lastError = err;\n      if (!isTransient(err)) throw err;\n      logger.warn({ err, subscriptionId: sub.id, attempt }, 'renewal charge failed, retrying');\n      await sleep(2 ** attempt * 500);\n    }\n  }\n  throw lastError;\n}\n\nexport async function renew(sub: RenewalSubscription) {\n  const result = await charge(sub);\n  await prisma.subscription.update({\n    where: { id: sub.id },\n    data: { lastChargeId: result.id, renewedAt: new Date() },\n  });\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "charge-replay",
+          "summary": "A charge that times out may already have succeeded at the gateway, and it is re-sent without an idempotency key, so a slow gateway response leads to the customer being charged two or more times.",
+          "covered": true
+        },
+        {
+          "id": "attempt-count",
+          "summary": "The loop runs from 0 to MAX_ATTEMPTS inclusive, so it makes 4 attempts instead of 3 (and sleeps once more before giving up).",
+          "covered": false
+        }
+      ]
+    },
+    {
+      "id": "workspace-role-permissions",
+      "title": "Check permissions against workspace membership roles",
+      "files": [
+        {
+          "path": "src/middleware/permissions.ts",
+          "before": "import type { NextFunction, Request, Response } from 'express';\nimport { Counter } from 'prom-client';\nimport type { Permission } from '../auth/permissions';\nimport { ROLE_PERMISSIONS } from '../auth/permissions';\n\nconst deniedCounter = new Counter({\n  name: 'http_permission_denied_total',\n  help: 'Requests rejected by permission checks',\n  labelNames: ['permission'],\n});\n\nexport function requirePermission(permission: Permission) {\n  return async (req: Request, res: Response, next: NextFunction) => {\n    const granted = ROLE_PERMISSIONS[req.user.role] ?? [];\n    if (!granted.includes(permission)) {\n      deniedCounter.inc({ permission });\n      return res.status(403).json({ error: 'forbidden' });\n    }\n    next();\n  };\n}\n",
+          "after": "import type { NextFunction, Request, Response } from 'express';\nimport { Counter } from 'prom-client';\nimport { prisma } from '../db';\nimport { logger } from '../logger';\nimport type { Permission } from '../auth/permissions';\n\nconst deniedCounter = new Counter({\n  name: 'http_permission_denied_total',\n  help: 'Requests rejected by permission checks',\n  labelNames: ['permission', 'path', 'user'], // @bug:denied-labels\n});\n\nexport function requirePermission(permission: Permission) {\n  return async (req: Request, res: Response, next: NextFunction) => {\n    const membership = await prisma.membership\n      .findUnique({\n        where: { userId_workspaceId: { userId: req.user.id, workspaceId: req.params.workspaceId } },\n        include: { role: true },\n      })\n      .catch((err) => {\n        logger.error({ err }, 'membership lookup failed');\n        return null;\n      });\n    if (membership && !membership.role.permissions.includes(permission)) { // @bug:membership-fail-open\n      deniedCounter.inc({ permission, path: req.originalUrl, user: req.user.id }); // @bug:denied-labels\n      return res.status(403).json({ error: 'forbidden' });\n    }\n    next();\n  };\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "membership-fail-open",
+          "summary": "When the user has no membership in the workspace (or the lookup errors), membership is null and the check is skipped, so any logged-in user gets every permission in workspaces they do not belong to.",
+          "covered": true
+        },
+        {
+          "id": "denied-labels",
+          "summary": "The counter is labelled with the full request URL (including ids/query strings) and the user id, creating a new time series per user and path and blowing up metrics cardinality.",
+          "covered": true
+        }
+      ]
+    },
+    {
+      "id": "orders-pagination",
+      "title": "Paginate the orders list",
+      "files": [
+        {
+          "path": "src/routes/orders.ts",
+          "before": "import { Router } from 'express';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\n\nexport const ordersRouter = Router();\n\nconst SORTABLE = new Set(['createdAt', 'totalCents', 'status']);\n\nordersRouter.get('/orders', requireAuth, async (req, res) => {\n  const sortBy = SORTABLE.has(String(req.query.sort)) ? String(req.query.sort) : 'createdAt';\n  const where = { accountId: req.user.accountId };\n  const orders = await prisma.order.findMany({\n    where,\n    orderBy: { [sortBy]: 'desc' },\n    take: 50,\n  });\n  res.json({ items: orders });\n});\n\nordersRouter.get('/orders/:id', requireAuth, async (req, res) => {\n  const order = await prisma.order.findFirst({\n    where: { id: req.params.id, accountId: req.user.accountId },\n    include: { lines: true },\n  });\n  if (!order) return res.status(404).json({ error: 'not_found' });\n  res.json(order);\n});\n",
+          "after": "import { Router } from 'express';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\n\nexport const ordersRouter = Router();\n\nconst SORTABLE = new Set(['createdAt', 'totalCents', 'status']);\n\nordersRouter.get('/orders', requireAuth, async (req, res) => {\n  const sortBy = SORTABLE.has(String(req.query.sort)) ? String(req.query.sort) : 'createdAt';\n  const page = Math.max(1, Number(req.query.page) || 1);\n  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 25));\n  const where = { accountId: req.user.accountId };\n\n  const [items, total] = await prisma.$transaction([\n    prisma.order.findMany({\n      where,\n      orderBy: [{ [sortBy]: 'desc' }, { id: 'desc' }],\n      skip: page * pageSize, // @bug:page-skip\n      take: pageSize,\n    }),\n    prisma.order.count({ where }),\n  ]);\n  res.json({ items, page, pageSize, total, totalPages: Math.ceil(total / pageSize) });\n});\n\nordersRouter.get('/orders/:id', requireAuth, async (req, res) => {\n  const order = await prisma.order.findFirst({\n    where: { id: req.params.id, accountId: req.user.accountId },\n    include: { lines: true },\n  });\n  if (!order) return res.status(404).json({ error: 'not_found' });\n  res.json(order);\n});\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "page-skip",
+          "summary": "Pages are 1-based but skip is page * pageSize, so page 1 skips the first 25 orders and they can never be seen; the last page is always empty.",
+          "covered": false
+        }
+      ]
+    },
+    {
+      "id": "carrier-client-per-tenant",
+      "title": "Per-tenant carrier API clients with sandbox support",
+      "files": [
+        {
+          "path": "src/shipping/carrierClient.ts",
+          "before": "export interface ClientOptions {\n  baseUrl: string;\n  timeoutMs: number;\n  headers: Record<string, string>;\n}\n\nconst DEFAULT_OPTIONS: ClientOptions = {\n  baseUrl: 'https://api.carrier.example/v2',\n  timeoutMs: 8000,\n  headers: { 'User-Agent': 'shipping-svc/1.4' },\n};\n\nexport function createCarrierClient(options: Partial<ClientOptions> = {}) {\n  const opts = { ...DEFAULT_OPTIONS, ...options };\n\n  async function request<T>(path: string, body: unknown): Promise<T> {\n    const res = await fetch(`${opts.baseUrl}${path}`, {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json', ...opts.headers },\n      body: JSON.stringify(body),\n      signal: AbortSignal.timeout(opts.timeoutMs),\n    });\n    if (!res.ok) throw new Error(`carrier ${path} failed: ${res.status}`);\n    return (await res.json()) as T;\n  }\n\n  return {\n    createLabel: (shipment: unknown) => request<{ labelUrl: string; tracking: string }>('/labels', shipment),\n    quote: (shipment: unknown) => request<{ amountCents: number }>('/quotes', shipment),\n  };\n}\n",
+          "after": "export interface ClientOptions {\n  baseUrl: string;\n  timeoutMs: number;\n  headers: Record<string, string>;\n}\n\nexport const SANDBOX_URL = 'https://sandbox.api.carrier.example/v2';\n\nconst DEFAULT_OPTIONS: ClientOptions = {\n  baseUrl: 'https://api.carrier.example/v2',\n  timeoutMs: 8000,\n  headers: { 'User-Agent': 'shipping-svc/1.4' },\n};\n\nexport function createCarrierClient(options: Partial<ClientOptions> = {}) {\n  const opts = Object.assign(DEFAULT_OPTIONS, options); // @bug:defaults-mutated\n\n  async function request<T>(path: string, body: unknown): Promise<T> {\n    const res = await fetch(`${opts.baseUrl}${path}`, {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json', ...opts.headers },\n      body: JSON.stringify(body),\n      signal: AbortSignal.timeout(opts.timeoutMs),\n    });\n    if (!res.ok) throw new Error(`carrier ${path} failed: ${res.status}`);\n    return (await res.json()) as T;\n  }\n\n  return {\n    createLabel: (shipment: unknown) => request<{ labelUrl: string; tracking: string }>('/labels', shipment),\n    quote: (shipment: unknown) => request<{ amountCents: number }>('/quotes', shipment),\n  };\n}\n\nexport function clientForTenant(tenant: { apiKey: string; sandbox: boolean }) {\n  return createCarrierClient({\n    ...(tenant.sandbox ? { baseUrl: SANDBOX_URL } : {}),\n    headers: { 'User-Agent': 'shipping-svc/1.4', Authorization: `Bearer ${tenant.apiKey}` },\n  });\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "defaults-mutated",
+          "summary": "Object.assign writes into the shared DEFAULT_OPTIONS, so once a sandbox tenant's client is created every later production tenant's client also points at the sandbox URL and real labels are never created.",
+          "covered": false
+        }
+      ]
+    },
+    {
+      "id": "addon-seats",
+      "title": "Add purchasable add-on seats",
+      "files": [
+        {
+          "path": "src/billing/seats.ts",
+          "before": "import { prisma } from '../db';\n\nexport const DEFAULT_SEAT_LIMIT = 5;\n\nexport interface SubscriptionWithPlan {\n  id: string;\n  plan: { seatLimit: number | null };\n}\n\nexport function seatLimit(sub: SubscriptionWithPlan): number {\n  return sub.plan.seatLimit ?? DEFAULT_SEAT_LIMIT;\n}\n\nexport async function canInvite(accountId: string): Promise<boolean> {\n  const sub = await prisma.subscription.findUniqueOrThrow({\n    where: { accountId },\n    select: { id: true, plan: { select: { seatLimit: true } } },\n  });\n  const used = await prisma.member.count({ where: { accountId, active: true } });\n  return used < seatLimit(sub);\n}\n",
+          "after": "import { prisma } from '../db';\n\nexport const DEFAULT_SEAT_LIMIT = 5;\n\nexport interface SubscriptionWithPlan {\n  id: string;\n  addonSeats: number;\n  plan: { seatLimit: number | null };\n}\n\nexport function seatLimit(sub: SubscriptionWithPlan): number {\n  return sub.plan.seatLimit ?? DEFAULT_SEAT_LIMIT + sub.addonSeats; // @bug:seat-sum\n}\n\nexport async function canInvite(accountId: string): Promise<boolean> {\n  const sub = await prisma.subscription.findUniqueOrThrow({\n    where: { accountId },\n    select: { id: true, addonSeats: true, plan: { select: { seatLimit: true } } },\n  });\n  const used = await prisma.member.count({ where: { accountId, active: true } });\n  return used < seatLimit(sub);\n}\n\nexport async function purchaseAddonSeats(accountId: string, quantity: number) {\n  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 500) {\n    throw new Error('Invalid seat quantity');\n  }\n  return prisma.subscription.update({\n    where: { accountId },\n    data: { addonSeats: { increment: quantity } },\n    select: { id: true, addonSeats: true },\n  });\n}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "seat-sum",
+          "summary": "`??` binds looser than `+`, so add-on seats are only added when the plan has no seat limit; a customer on a 10-seat plan who buys 5 add-on seats is still capped at 10.",
+          "covered": false
+        }
+      ]
+    },
+    {
+      "id": "workspace-slug-validation",
+      "title": "Validate workspace slugs before creating subdomains",
+      "files": [
+        {
+          "path": "app/routers/workspaces.py",
+          "before": "from fastapi import APIRouter, Depends, HTTPException\nfrom pydantic import BaseModel\nfrom sqlalchemy.exc import IntegrityError\nfrom sqlalchemy.orm import Session\n\nfrom app.db import get_db\nfrom app.deps import current_user\nfrom app.dns import create_subdomain\nfrom app.models import User, Workspace\n\nrouter = APIRouter(prefix=\"/workspaces\")\n\n\nclass WorkspaceIn(BaseModel):\n    name: str\n    slug: str\n\n\n@router.post(\"\", status_code=201)\ndef create_workspace(body: WorkspaceIn, user: User = Depends(current_user), db: Session = Depends(get_db)):\n    slug = body.slug.strip().lower()\n    workspace = Workspace(name=body.name.strip(), slug=slug, owner_id=user.id)\n    db.add(workspace)\n    try:\n        db.commit()\n    except IntegrityError:\n        db.rollback()\n        raise HTTPException(status_code=409, detail=\"Slug already taken\")\n    create_subdomain(slug)\n    return {\"id\": workspace.id, \"slug\": workspace.slug}\n",
+          "after": "import re\n\nfrom fastapi import APIRouter, Depends, HTTPException\nfrom pydantic import BaseModel\nfrom sqlalchemy.exc import IntegrityError\nfrom sqlalchemy.orm import Session\n\nfrom app.db import get_db\nfrom app.deps import current_user\nfrom app.dns import create_subdomain\nfrom app.models import User, Workspace\n\nrouter = APIRouter(prefix=\"/workspaces\")\n\nSLUG_RE = re.compile(r\"^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]\")  # @bug:slug-anchor\nRESERVED = {\"www\", \"api\", \"app\", \"admin\", \"mail\", \"status\"}\n\n\ndef _validate_slug(raw: str) -> str:\n    slug = raw.strip().lower()\n    if not SLUG_RE.match(slug) or slug in RESERVED:\n        raise HTTPException(status_code=422, detail=\"Slug must be 3-32 lowercase letters, digits or dashes\")\n    return slug\n\n\nclass WorkspaceIn(BaseModel):\n    name: str\n    slug: str\n\n\n@router.post(\"\", status_code=201)\ndef create_workspace(body: WorkspaceIn, user: User = Depends(current_user), db: Session = Depends(get_db)):\n    slug = _validate_slug(body.slug)\n    workspace = Workspace(name=body.name.strip(), slug=slug, owner_id=user.id)\n    db.add(workspace)\n    try:\n        db.commit()\n    except IntegrityError:\n        db.rollback()\n        raise HTTPException(status_code=409, detail=\"Slug already taken\")\n    create_subdomain(slug)\n    return {\"id\": workspace.id, \"slug\": workspace.slug}\n\n\n@router.get(\"/slug-available\")\ndef slug_available(slug: str, user: User = Depends(current_user), db: Session = Depends(get_db)):\n    normalized = _validate_slug(slug)\n    taken = db.query(Workspace.id).filter(Workspace.slug == normalized).first() is not None\n    return {\"slug\": normalized, \"available\": not taken}\n"
+        }
+      ],
+      "bugs": [
+        {
+          "id": "slug-anchor",
+          "summary": "The pattern has no end anchor and re.match only anchors the start, so slugs like 'acme.evil' or 'my team!' (or 200 characters long) pass validation and reach subdomain creation.",
+          "covered": false
+        }
+      ]
+    },
+    {
+      "id": "stripe-webhook-invoice-paid",
+      "title": "Handle invoice.paid in the Stripe webhook",
+      "files": [
+        {
+          "path": "src/routes/stripeWebhook.ts",
+          "before": "import express, { Router } from 'express';\nimport type Stripe from 'stripe';\nimport { prisma } from '../db';\nimport { stripe } from '../stripe';\nimport { config } from '../config';\nimport { logger } from '../logger';\n\nexport const stripeWebhookRouter = Router();\n\nstripeWebhookRouter.post('/webhooks/stripe', express.raw({ type: 'application/json' }), async (req, res) => {\n  let event: Stripe.Event;\n  try {\n    event = stripe.webhooks.constructEvent(req.body, req.header('stripe-signature') ?? '', config.stripe.webhookSecret);\n  } catch (err) {\n    logger.warn({ err }, 'stripe signature verification failed');\n    return res.status(400).send('invalid signature');\n  }\n\n  if (event.type === 'checkout.session.completed') {\n    const session = event.data.object as Stripe.Checkout.Session;\n    await prisma.subscription.update({\n      where: { accountId: session.client_reference_id! },\n      data: { stripeSubscriptionId: String(session.subscription), status: 'active' },\n    });\n  }\n  res.json({ received: true });\n});\n",
+          "after": "import express, { Router } from 'express';\nimport type Stripe from 'stripe';\nimport { Prisma } from '@prisma/client';\nimport { prisma } from '../db';\nimport { stripe } from '../stripe';\nimport { config } from '../config';\nimport { logger } from '../logger';\n\nexport const stripeWebhookRouter = Router();\n\nstripeWebhookRouter.post('/webhooks/stripe', express.raw({ type: 'application/json' }), async (req, res) => {\n  let event: Stripe.Event;\n  try {\n    event = stripe.webhooks.constructEvent(req.body, req.header('stripe-signature') ?? '', config.stripe.webhookSecret);\n  } catch (err) {\n    logger.warn({ err }, 'stripe signature verification failed');\n    return res.status(400).send('invalid signature');\n  }\n\n  try {\n    await prisma.$transaction(async (tx) => {\n      // primary key on event id: a redelivered event fails here and rolls back\n      await tx.processedWebhookEvent.create({ data: { id: event.id, type: event.type } });\n      await applyEvent(tx, event);\n    });\n  } catch (err) {\n    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {\n      return res.json({ received: true, duplicate: true });\n    }\n    throw err;\n  }\n  res.json({ received: true });\n});\n\nasync function applyEvent(tx: Prisma.TransactionClient, event: Stripe.Event) {\n  switch (event.type) {\n    case 'checkout.session.completed': {\n      const session = event.data.object as Stripe.Checkout.Session;\n      await tx.subscription.update({\n        where: { accountId: session.client_reference_id! },\n        data: { stripeSubscriptionId: String(session.subscription), status: 'active' },\n      });\n      break;\n    }\n    case 'invoice.paid': {\n      const invoice = event.data.object as Stripe.Invoice;\n      const periodEnd = invoice.lines.data[0]?.period.end;\n      if (!invoice.subscription || !periodEnd) break;\n      const currentPeriodEnd = new Date(periodEnd * 1000);\n      // events can arrive out of order: never move the period end backwards\n      await tx.subscription.updateMany({\n        where: {\n          stripeSubscriptionId: String(invoice.subscription),\n          OR: [{ currentPeriodEnd: null }, { currentPeriodEnd: { lt: currentPeriodEnd } }],\n        },\n        data: { status: 'active', currentPeriodEnd },\n      });\n      break;\n    }\n    default:\n      break;\n  }\n}\n"
+        }
+      ],
+      "bugs": []
+    },
+    {
+      "id": "order-refunded-at",
+      "title": "Track refund time on orders",
+      "files": [
+        {
+          "path": "db/migrations/20261204143000_orders_refunded_at.sql",
+          "before": "",
+          "after": "-- migrate:up transaction:false\nSET lock_timeout = '5s';\n\nALTER TABLE orders ADD COLUMN IF NOT EXISTS refunded_at timestamptz;\n\nCREATE INDEX CONCURRENTLY IF NOT EXISTS orders_account_refunded_idx\n  ON orders (account_id, refunded_at DESC)\n  WHERE refunded_at IS NOT NULL;\n\n-- migrate:down transaction:false\nDROP INDEX CONCURRENTLY IF EXISTS orders_account_refunded_idx;\nALTER TABLE orders DROP COLUMN IF EXISTS refunded_at;\n"
+        },
+        {
+          "path": "src/orders/repo.ts",
+          "before": "import { sql } from '../db/sql';\n\nexport interface OrderRow {\n  id: string;\n  accountId: string;\n  totalCents: number;\n  createdAt: Date;\n}\n\nexport async function getOrder(accountId: string, id: string) {\n  const rows = await sql<OrderRow[]>`\n    SELECT id, account_id AS \"accountId\", total_cents AS \"totalCents\", created_at AS \"createdAt\"\n    FROM orders\n    WHERE account_id = ${accountId} AND id = ${id}\n  `;\n  return rows[0] ?? null;\n}\n",
+          "after": "import { sql } from '../db/sql';\n\nexport interface OrderRow {\n  id: string;\n  accountId: string;\n  totalCents: number;\n  createdAt: Date;\n  refundedAt: Date | null;\n}\n\nexport async function getOrder(accountId: string, id: string) {\n  const rows = await sql<OrderRow[]>`\n    SELECT id, account_id AS \"accountId\", total_cents AS \"totalCents\", created_at AS \"createdAt\",\n           refunded_at AS \"refundedAt\"\n    FROM orders\n    WHERE account_id = ${accountId} AND id = ${id}\n  `;\n  return rows[0] ?? null;\n}\n\nexport async function markRefunded(accountId: string, id: string): Promise<boolean> {\n  const rows = await sql`\n    UPDATE orders SET refunded_at = now()\n    WHERE account_id = ${accountId} AND id = ${id} AND refunded_at IS NULL\n    RETURNING id\n  `;\n  return rows.length === 1;\n}\n\nexport async function listRefunds(accountId: string, before: Date | null, limit = 50) {\n  return sql<OrderRow[]>`\n    SELECT id, account_id AS \"accountId\", total_cents AS \"totalCents\", created_at AS \"createdAt\",\n           refunded_at AS \"refundedAt\"\n    FROM orders\n    WHERE account_id = ${accountId}\n      AND refunded_at IS NOT NULL\n      AND refunded_at < ${before ?? new Date()}\n    ORDER BY refunded_at DESC\n    LIMIT ${Math.min(Math.max(limit, 1), 200)}\n  `;\n}\n"
+        }
+      ],
+      "bugs": []
+    },
+    {
+      "id": "documents-workspace-scope",
+      "title": "Scope document lookups to the caller's workspace",
+      "files": [
+        {
+          "path": "src/routes/documents.ts",
+          "before": "import { Router } from 'express';\nimport { z } from 'zod';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\n\nexport const documentsRouter = Router();\n\nconst UpdateDocument = z.object({\n  title: z.string().min(1).max(200).optional(),\n  body: z.string().max(200_000).optional(),\n});\n\ndocumentsRouter.get('/documents/:id', requireAuth, async (req, res) => {\n  const doc = await prisma.document.findUnique({ where: { id: req.params.id } });\n  if (!doc) return res.status(404).json({ error: 'not_found' });\n  res.json(doc);\n});\n\ndocumentsRouter.patch('/documents/:id', requireAuth, async (req, res) => {\n  const data = UpdateDocument.parse(req.body);\n  const doc = await prisma.document.update({ where: { id: req.params.id }, data });\n  res.json(doc);\n});\n\ndocumentsRouter.delete('/documents/:id', requireAuth, async (req, res) => {\n  await prisma.document.update({ where: { id: req.params.id }, data: { deletedAt: new Date() } });\n  res.status(204).end();\n});\n",
+          "after": "import { Router } from 'express';\nimport { z } from 'zod';\nimport { prisma } from '../db';\nimport { requireAuth } from '../middleware/auth';\n\nexport const documentsRouter = Router();\n\nconst UpdateDocument = z.object({\n  title: z.string().min(1).max(200).optional(),\n  body: z.string().max(200_000).optional(),\n});\n\ndocumentsRouter.get('/documents/:id', requireAuth, async (req, res) => {\n  const doc = await prisma.document.findFirst({\n    where: { id: req.params.id, workspaceId: req.user.workspaceId, deletedAt: null },\n  });\n  if (!doc) return res.status(404).json({ error: 'not_found' });\n  res.json(doc);\n});\n\ndocumentsRouter.patch('/documents/:id', requireAuth, async (req, res) => {\n  const data = UpdateDocument.parse(req.body);\n  const { count } = await prisma.document.updateMany({\n    where: { id: req.params.id, workspaceId: req.user.workspaceId, deletedAt: null },\n    data: { ...data, updatedById: req.user.id },\n  });\n  if (count === 0) return res.status(404).json({ error: 'not_found' });\n  const doc = await prisma.document.findUniqueOrThrow({ where: { id: req.params.id } });\n  res.json(doc);\n});\n\ndocumentsRouter.delete('/documents/:id', requireAuth, async (req, res) => {\n  const { count } = await prisma.document.updateMany({\n    where: { id: req.params.id, workspaceId: req.user.workspaceId, deletedAt: null },\n    data: { deletedAt: new Date() },\n  });\n  if (count === 0) return res.status(404).json({ error: 'not_found' });\n  res.status(204).end();\n});\n"
+        }
+      ],
+      "bugs": []
+    },
+    {
+      "id": "digest-local-day",
+      "title": "Build daily digest using each user's local day",
+      "files": [
+        {
+          "path": "app/digest.py",
+          "before": "from datetime import datetime, timedelta\n\nfrom sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\nfrom app.models import Task, User\n\n\ndef build_digest(db: Session, user: User) -> dict:\n    today = datetime.utcnow().date()\n    yesterday_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)\n    yesterday_end = yesterday_start + timedelta(days=1)\n    completed = db.scalars(\n        select(Task).where(\n            Task.assignee_id == user.id,\n            Task.completed_at >= yesterday_start,\n            Task.completed_at < yesterday_end,\n        )\n    ).all()\n    # due_date is a DATE column: compare with the user's calendar date\n    due_today = db.scalars(\n        select(Task).where(Task.assignee_id == user.id, Task.due_date == today, Task.completed_at.is_(None))\n    ).all()\n    return {\n        \"date\": today.isoformat(),\n        \"completed_yesterday\": [t.title for t in completed],\n        \"due_today\": [t.title for t in due_today],\n    }\n",
+          "after": "from datetime import date, datetime, time, timedelta, timezone\nfrom zoneinfo import ZoneInfo\n\nfrom sqlalchemy import select\nfrom sqlalchemy.orm import Session\n\nfrom app.models import Task, User\n\n\ndef local_day_bounds(day: date, tz_name: str) -> tuple[datetime, datetime]:\n    \"\"\"UTC instants for [00:00, next 00:00) of `day` in the given zone.\"\"\"\n    tz = ZoneInfo(tz_name)\n    start = datetime.combine(day, time.min, tzinfo=tz)\n    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz)\n    return start.astimezone(timezone.utc), end.astimezone(timezone.utc)\n\n\ndef build_digest(db: Session, user: User, now: datetime | None = None) -> dict:\n    now = now or datetime.now(timezone.utc)\n    today = now.astimezone(ZoneInfo(user.timezone)).date()\n    yesterday_start, yesterday_end = local_day_bounds(today - timedelta(days=1), user.timezone)\n    completed = db.scalars(\n        select(Task).where(\n            Task.assignee_id == user.id,\n            Task.completed_at >= yesterday_start,\n            Task.completed_at < yesterday_end,\n        )\n    ).all()\n    # due_date is a DATE column: compare with the user's calendar date\n    due_today = db.scalars(\n        select(Task).where(Task.assignee_id == user.id, Task.due_date == today, Task.completed_at.is_(None))\n    ).all()\n    return {\n        \"date\": today.isoformat(),\n        \"completed_yesterday\": [t.title for t in completed],\n        \"due_today\": [t.title for t in due_today],\n    }\n"
+        },
+        {
+          "path": "tests/test_digest.py",
+          "before": "",
+          "after": "from datetime import date, datetime, timezone\n\nfrom app.digest import local_day_bounds\n\n\ndef test_bounds_for_zone_ahead_of_utc():\n    start, end = local_day_bounds(date(2026, 3, 10), \"Asia/Tokyo\")\n    assert start == datetime(2026, 3, 9, 15, 0, tzinfo=timezone.utc)\n    assert end == datetime(2026, 3, 10, 15, 0, tzinfo=timezone.utc)\n\n\ndef test_bounds_across_dst_start():\n    start, end = local_day_bounds(date(2026, 3, 8), \"America/New_York\")\n    assert start == datetime(2026, 3, 8, 5, 0, tzinfo=timezone.utc)\n    assert end == datetime(2026, 3, 9, 4, 0, tzinfo=timezone.utc)\n"
+        }
+      ],
+      "bugs": []
+    }
+  ]
+}

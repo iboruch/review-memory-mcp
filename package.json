@@ -25,6 +25,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "eval": "tsx eval/run.ts",
     "eval:gate": "tsx eval/run.ts --gate",
+    "eval:e2e": "tsx eval/e2e/run.ts",
     "prepublishOnly": "npm run typecheck && npm test && npm run eval:gate && npm run build"
   },
   "dependencies": {
